@@ -1,0 +1,6 @@
+{
+  "name": "MONOLITH — Architectural & Curatorial Monograph",
+  "description": "An interactive 3D studio and responsive digital magazine flipbook featuring architectural monographs, multi-column editorial spreads, and realistic paper physics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
