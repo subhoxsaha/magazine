@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   TOTAL_PAGES,
   TOC_ENTRIES,
   MAGAZINE_PAGE_IMAGES,
+  HARDCODED_MAGAZINE_PDF_SRC,
   CIRCUIT_DESIGN_SHEET_SRC,
   CIRCUIT_SHEET_CROPS,
+  extractPdfPageStreams,
   clampPageIndex,
   getDisplayPageNumber,
   formatPageIndicator,
@@ -50,19 +53,27 @@ test('TOC_ENTRIES covers all 6 pages with valid indices', () => {
   assert.equal(TOC_ENTRIES[5].pageIndex, 5);
 });
 
-test('MAGAZINE_PAGE_IMAGES defines 6 hardcoded local image files', () => {
-  assert.equal(MAGAZINE_PAGE_IMAGES.length, TOTAL_PAGES);
-  MAGAZINE_PAGE_IMAGES.forEach((asset, idx) => {
-    assert.equal(asset.pageIndex, idx);
-    assert.equal(asset.pageNumber, idx + 1);
-    assert.ok(asset.src.startsWith('/images/'));
-    assert.ok(asset.src.endsWith('.jpg'));
+test('HARDCODED_MAGAZINE_PDF_SRC points to /magazine.pdf and extractPdfPageStreams extracts all 6 pages', () => {
+  assert.equal(HARDCODED_MAGAZINE_PDF_SRC, '/magazine.pdf');
+  const pdfBuffer = fs.readFileSync('public/magazine.pdf');
+  const streams = extractPdfPageStreams(new Uint8Array(pdfBuffer));
+  assert.equal(streams.length, TOTAL_PAGES);
+  streams.forEach((pageStream) => {
+    assert.ok(pageStream.length > 50000);
+    assert.equal(pageStream[0], 0xff);
+    assert.equal(pageStream[1], 0xd8);
+    assert.equal(pageStream[pageStream.length - 2], 0xff);
+    assert.equal(pageStream[pageStream.length - 1], 0xd9);
   });
+});
+
+test('MAGAZINE_PAGE_IMAGES defines 6 page metadata entries', () => {
+  assert.equal(MAGAZINE_PAGE_IMAGES.length, TOTAL_PAGES);
   assert.equal(MAGAZINE_PAGE_IMAGES[0].isCover, true);
   assert.equal(MAGAZINE_PAGE_IMAGES[5].isCover, true);
 });
 
-test('calculatePreloadProgress reaches 100 only when all page images are rendered', () => {
+test('calculatePreloadProgress reaches 100 only when all PDF pages are rendered', () => {
   assert.equal(calculatePreloadProgress(0, 6), 0);
   assert.equal(calculatePreloadProgress(3, 6), 50);
   assert.equal(calculatePreloadProgress(5, 6), 83);
@@ -82,9 +93,9 @@ test('computeTreePixelGrowthThreshold orders growth from roots -> trunk -> outer
   const innerCanopy = computeTreePixelGrowthThreshold(0.5, 0.36);
   const outerCanopyTip = computeTreePixelGrowthThreshold(0.15, 0.12);
 
-  assert.ok(rootCrown < midTrunk, 'Root crown should sprout before mid-trunk');
-  assert.ok(midTrunk < innerCanopy, 'Mid-trunk should grow before inner circuit canopy');
-  assert.ok(innerCanopy < outerCanopyTip, 'Inner canopy should branch before outer terminal via nodes');
+  assert.ok(rootCrown < midTrunk);
+  assert.ok(midTrunk < innerCanopy);
+  assert.ok(innerCanopy < outerCanopyTip);
 });
 
 test('getCameraTargetForPage returns valid camera coordinates for every page', () => {

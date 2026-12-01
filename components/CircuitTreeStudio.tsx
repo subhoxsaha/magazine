@@ -13,6 +13,7 @@ interface CircuitTreeStudioProps {
   loadProgress: number;
   isIntroLoading: boolean;
   lightingMode: 'warm' | 'gallery' | 'nocturne';
+  onSheetReady?: () => void;
 }
 
 interface ProcessedTreeBuffer {
@@ -55,7 +56,6 @@ function renderCleanInkCanvas(
 
   for (let i = 0; i < data.length; i += 4) {
     const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-    // Paper white/light gray (>228) becomes fully transparent; dark ink becomes crisp opaque
     const alpha = Math.max(0, Math.min(255, Math.round((230 - lum) * 2.35)));
     if (invertForDark) {
       data[i] = 212;
@@ -130,8 +130,8 @@ function buildProcessedTreeBuffer(
 }
 
 /**
- * Renders the Circuit Tree at a specific growth progress (0.00 -> 1.00) onto targetCanvas.
- * Pixels grow organically from the roots up the twisted trunk and outward along the 45° PCB branches.
+ * Renders the Circuit Tree at a continuous floating-point growth progress (0.000 -> 1.000)
+ * using a soft smoothstep wavefront feather so every root, trunk twist, and 45° branch sprouts smoothly.
  */
 function drawGrowingCircuitTreeFrame(
   buffer: ProcessedTreeBuffer,
@@ -151,17 +151,18 @@ function drawGrowingCircuitTreeFrame(
   const { inkAlpha, thresholds } = buffer;
   const total = inkAlpha.length;
 
-  // Base ink color
+  // Base settled ink color
   const baseR = invertForDark ? 218 : 16;
   const baseG = invertForDark ? 240 : 18;
   const baseB = invertForDark ? 255 : 22;
 
-  // Active growing wavefront highlight color (Electric Copper-Gold / Cyan)
-  const frontR = invertForDark ? 56 : 180;
-  const frontG = invertForDark ? 189 : 83;
-  const frontB = invertForDark ? 248 : 9;
+  // Active growing wavefront highlight color (Warm Amber / Electric Cyan)
+  const frontR = invertForDark ? 56 : 194;
+  const frontG = invertForDark ? 189 : 102;
+  const frontB = invertForDark ? 248 : 16;
 
-  const frontBand = 0.08;
+  const featherIn = 0.045; // Soft leading edge fade-in
+  const colorBand = 0.095; // Glowing growth wavefront band
 
   for (let i = 0; i < total; i++) {
     const a = inkAlpha[i];
@@ -169,27 +170,31 @@ function drawGrowingCircuitTreeFrame(
 
     const thresh = thresholds[i];
     const pIdx = i * 4;
+    const delta = progress01 - thresh;
 
-    if (progress01 >= thresh) {
-      const distFromWavefront = progress01 - thresh;
-      if (distFromWavefront < frontBand && progress01 < 0.995) {
-        const t = distFromWavefront / frontBand;
-        out[pIdx] = Math.round(frontR + (baseR - frontR) * t);
-        out[pIdx + 1] = Math.round(frontG + (baseG - frontG) * t);
-        out[pIdx + 2] = Math.round(frontB + (baseB - frontB) * t);
-        out[pIdx + 3] = Math.round(a * (0.68 + 0.32 * t));
-      } else {
-        out[pIdx] = baseR;
-        out[pIdx + 1] = baseG;
-        out[pIdx + 2] = baseB;
-        out[pIdx + 3] = a;
-      }
+    if (delta >= -featherIn) {
+      // Smoothstep opacity transition across the leading edge [-featherIn .. +featherIn]
+      const rawFade = Math.max(0, Math.min(1, (delta + featherIn) / (featherIn * 2)));
+      const smoothFade = rawFade * rawFade * (3 - 2 * rawFade);
+
+      // Color blend from glowing sprout tip to deep architectural black ink
+      const colorT =
+        progress01 >= 0.995
+          ? 1
+          : Math.max(0, Math.min(1, (delta + featherIn * 0.5) / colorBand));
+
+      out[pIdx] = Math.round(frontR + (baseR - frontR) * colorT);
+      out[pIdx + 1] = Math.round(frontG + (baseG - frontG) * colorT);
+      out[pIdx + 2] = Math.round(frontB + (baseB - frontB) * colorT);
+
+      const ghostAlpha = a * 0.07;
+      out[pIdx + 3] = Math.round(ghostAlpha + (a - ghostAlpha) * smoothFade);
     } else {
       // Faint unetched silicon blueprint ghost ahead of the growth wavefront
       out[pIdx] = baseR;
       out[pIdx + 1] = baseG;
       out[pIdx + 2] = baseB;
-      out[pIdx + 3] = Math.round(a * 0.075);
+      out[pIdx + 3] = Math.round(a * 0.07);
     }
   }
 
@@ -200,6 +205,7 @@ export default function CircuitTreeStudio({
   loadProgress,
   isIntroLoading,
   lightingMode,
+  onSheetReady,
 }: CircuitTreeStudioProps) {
   const topRightCanvasRef = useRef<HTMLCanvasElement>(null);
   const bottomLeftCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -209,9 +215,15 @@ export default function CircuitTreeStudio({
 
   const sourceImgRef = useRef<HTMLImageElement | null>(null);
   const treeBufferRef = useRef<ProcessedTreeBuffer | null>(null);
+  const targetProgressRef = useRef<number>(loadProgress / 100);
+  const smoothProgressRef = useRef<number>(0);
   const [sheetReady, setSheetReady] = useState(false);
 
   const isDark = lightingMode === 'nocturne';
+
+  useEffect(() => {
+    targetProgressRef.current = Math.max(0, Math.min(1, loadProgress / 100));
+  }, [loadProgress]);
 
   // 1. Load /assets/aistudio/IMG-20261201-WA0009_65e37103.jpg once and build clean alpha buffers
   useEffect(() => {
@@ -225,13 +237,14 @@ export default function CircuitTreeStudio({
       sourceImgRef.current = img;
       treeBufferRef.current = buildProcessedTreeBuffer(img, CIRCUIT_SHEET_CROPS.centerTree);
       setSheetReady(true);
+      onSheetReady?.();
     };
 
     img.onload = handleLoaded;
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [onSheetReady]);
 
   // 2. Render Top-Right IC Chip, Bottom Rising Circuit Traces, and Background Circuit Tree Watermark
   useEffect(() => {
@@ -263,15 +276,32 @@ export default function CircuitTreeStudio({
     }
   }, [sheetReady, isDark]);
 
-  // 3. Update the Preloader Growing Circuit Tree Canvas on every loadProgress tick (0% -> 100%)
+  // 3. Continuous 60fps Sub-Pixel Interpolation Loop for the Preloader Growing Circuit Tree
   useEffect(() => {
+    if (!sheetReady || !isIntroLoading) return;
     const treeBuf = treeBufferRef.current;
-    const canvas = preloaderTreeCanvasRef.current;
-    if (!sheetReady || !treeBuf || !canvas) return;
+    if (!treeBuf) return;
 
-    const progress01 = Math.max(0.02, Math.min(1.0, loadProgress / 100));
-    drawGrowingCircuitTreeFrame(treeBuf, canvas, progress01, isDark);
-  }, [sheetReady, loadProgress, isDark]);
+    let rafId = 0;
+    const animateTreeGrowth = () => {
+      const canvas = preloaderTreeCanvasRef.current;
+      if (canvas && treeBuf) {
+        const target = targetProgressRef.current;
+        const current = smoothProgressRef.current;
+        // Smooth damping toward target progress for observable, fluid organic growth
+        const next =
+          target >= 0.995 && current > 0.96
+            ? 1.0
+            : current + (target - current) * 0.14;
+        smoothProgressRef.current = next;
+        drawGrowingCircuitTreeFrame(treeBuf, canvas, next, isDark);
+      }
+      rafId = requestAnimationFrame(animateTreeGrowth);
+    };
+
+    rafId = requestAnimationFrame(animateTreeGrowth);
+    return () => cancelAnimationFrame(rafId);
+  }, [sheetReady, isIntroLoading, isDark]);
 
   return (
     <>
@@ -297,7 +327,7 @@ export default function CircuitTreeStudio({
         />
 
         {/* 1. TOP-RIGHT IC MICROPROCESSOR CHIP & RADIATING 45° CIRCUIT TRACES */}
-        <div className="absolute -top-1 right-0 w-[210px] sm:w-[295px] md:w-[355px] aspect-[385/475] select-none">
+        <div className="absolute -top-1 right-0 w-[210px] sm:w-[290px] md:w-[355px] aspect-[385/475] select-none">
           <canvas
             ref={topRightCanvasRef}
             className="w-full h-full object-contain opacity-95"
@@ -339,9 +369,9 @@ export default function CircuitTreeStudio({
           </svg>
         </div>
 
-        {/* 2. CENTER CIRCUIT TREE ARCHITECTURAL WATERMARK BEHIND MAGAZINE */}
+        {/* 2. CENTER CIRCUIT TREE ARCHITECTURAL WATERMARK BEHIND MAGAZINE (Compact on mobile) */}
         <div
-          className={`absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[290px] sm:w-[375px] md:w-[420px] aspect-[464/640] transition-opacity duration-1000 ${
+          className={`absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[180px] sm:w-[320px] md:w-[410px] aspect-[464/640] transition-opacity duration-1000 ${
             isIntroLoading ? 'opacity-0' : isDark ? 'opacity-[0.18]' : 'opacity-[0.13]'
           }`}
         >
@@ -349,7 +379,7 @@ export default function CircuitTreeStudio({
         </div>
 
         {/* 3. BOTTOM FULL-WIDTH RISING VERTICAL PCB CIRCUIT TRACE FOREST */}
-        <div className="absolute bottom-0 inset-x-0 h-[110px] sm:h-[145px] md:h-[165px] flex items-end justify-center select-none overflow-hidden">
+        <div className="absolute bottom-0 inset-x-0 h-[115px] sm:h-[145px] md:h-[168px] flex items-end justify-center select-none overflow-hidden">
           <div className="w-full max-w-[1920px] h-full grid grid-cols-1 lg:grid-cols-2 items-end">
             <div className="relative w-full h-full flex items-end">
               <canvas
@@ -410,18 +440,18 @@ export default function CircuitTreeStudio({
             data-testid="circuit-tree-preloader"
             initial={{ opacity: 1 }}
             exit={{ opacity: 0, scale: 1.02, filter: 'blur(6px)' }}
-            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed inset-0 z-40 pointer-events-none flex flex-col items-center justify-center pb-24 sm:pb-28 px-4"
+            transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed inset-0 z-40 pointer-events-none flex flex-col items-center justify-center pb-14 sm:pb-24 px-4"
           >
-            {/* Center Growing Circuit Tree Container (Positioned cleanly above bottom circuit traces) */}
+            {/* Center Growing Circuit Tree Container (Compact on mobile, observable growth) */}
             <motion.div
-              initial={{ opacity: 0, y: 12, scale: 0.97 }}
+              initial={{ opacity: 0, y: 10, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
               className="relative flex flex-col items-center"
             >
               {/* Circuit Tree Canvas + Animated Growth Wavefront SVG */}
-              <div className="relative w-[225px] sm:w-[285px] md:w-[320px] aspect-[464/640] flex items-center justify-center">
+              <div className="relative w-[165px] sm:w-[255px] md:w-[305px] aspect-[464/640] flex items-center justify-center">
                 <canvas
                   ref={preloaderTreeCanvasRef}
                   data-testid="growing-tree-canvas"
@@ -438,7 +468,7 @@ export default function CircuitTreeStudio({
                     stroke={isDark ? '#38bdf8' : '#0284c7'}
                     strokeWidth="2.2"
                     strokeLinecap="round"
-                    opacity={Math.min(1, loadProgress / 35)}
+                    opacity={Math.min(1, loadProgress / 30)}
                   >
                     <path
                       d="M 232 545 C 228 475, 224 395, 232 310 L 165 242 L 165 135"
@@ -468,38 +498,38 @@ export default function CircuitTreeStudio({
 
               {/* "LOADING 100%" Readout & Circuit Trace Progress Bar */}
               <div
-                className={`mt-2 px-5 py-1.5 rounded-full flex flex-col items-center gap-1.5 ${
+                className={`mt-1.5 sm:mt-2 px-4 sm:px-5 py-1 sm:py-1.5 rounded-full flex flex-col items-center gap-1 sm:gap-1.5 ${
                   isDark ? 'bg-[#060A12]/85' : 'bg-white/90'
                 } backdrop-blur-sm`}
               >
                 <div
-                  className={`flex items-baseline gap-3 tracking-[0.26em] uppercase font-mono tabular-nums ${
+                  className={`flex items-baseline gap-2 sm:gap-3 tracking-[0.24em] uppercase font-mono tabular-nums ${
                     isDark ? 'text-stone-100' : 'text-stone-900'
                   }`}
                 >
                   <span
-                    className="text-lg sm:text-2xl font-serif font-semibold tracking-[0.34em]"
+                    className="text-sm sm:text-xl md:text-2xl font-serif font-semibold tracking-[0.3em]"
                     style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
                   >
                     LOADING
                   </span>
                   <span
                     data-testid="preloader-percentage"
-                    className="text-lg sm:text-2xl font-mono font-bold tracking-[0.14em]"
+                    className="text-sm sm:text-xl md:text-2xl font-mono font-bold tracking-[0.14em]"
                   >
                     {loadProgress}%
                   </span>
                 </div>
 
                 {/* PCB Microstrip Progress Line with Terminal Via Pads */}
-                <div className="flex items-center gap-1.5 w-48 sm:w-60">
+                <div className="flex items-center gap-1.5 w-36 sm:w-56">
                   <span
-                    className={`w-2 h-2 rounded-full border-2 shrink-0 ${
+                    className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full border-2 shrink-0 ${
                       isDark ? 'border-cyan-400 bg-slate-950' : 'border-stone-900 bg-white'
                     }`}
                   />
                   <div
-                    className={`relative flex-1 h-[2px] overflow-hidden ${
+                    className={`relative flex-1 h-[1.5px] sm:h-[2px] overflow-hidden ${
                       isDark ? 'bg-white/15' : 'bg-stone-900/15'
                     }`}
                   >
@@ -513,7 +543,7 @@ export default function CircuitTreeStudio({
                     />
                   </div>
                   <span
-                    className={`w-2 h-2 rounded-full border-2 shrink-0 transition-colors ${
+                    className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full border-2 shrink-0 transition-colors ${
                       loadProgress >= 100
                         ? isDark
                           ? 'border-amber-400 bg-amber-400'

@@ -28,6 +28,12 @@ export interface CropRect {
 export const TOTAL_PAGES = 6;
 
 /**
+ * Hardcoded single PDF file in /public folder containing the complete 6-page magazine.
+ */
+export const HARDCODED_MAGAZINE_PDF_SRC = '/magazine.pdf';
+export const HARDCODED_MAGAZINE_PDF_FILENAME = 'MONOLITH-Issue-XIV.pdf';
+
+/**
  * Direct reference to the user-provided ECE Circuit Tree, IC Chip, and Circuit Traces sheet.
  */
 export const CIRCUIT_DESIGN_SHEET_SRC = '/assets/aistudio/IMG-20261201-WA0009_65e37103.jpg';
@@ -47,8 +53,7 @@ export const CIRCUIT_SHEET_CROPS: {
 };
 
 /**
- * Hardcoded local magazine page image files served from /public/images.
- * Every page of the flipbook renders its dedicated local full-page image plate.
+ * Page metadata for the 6 pages inside /public/magazine.pdf.
  */
 export const MAGAZINE_PAGE_IMAGES: MagazinePageAsset[] = [
   {
@@ -165,6 +170,32 @@ export const TOC_ENTRIES: TocEntry[] = [
 ];
 
 /**
+ * Pure binary PDF parser that extracts all embedded /DCTDecode page streams from /public/magazine.pdf
+ * so the browser renders the entire magazine from the single PDF file without external worker dependencies.
+ */
+export function extractPdfPageStreams(pdfBytes: Uint8Array): Uint8Array[] {
+  const pages: Uint8Array[] = [];
+  // Convert ASCII header bytes into a Latin-1 string for fast stream offset scanning
+  let latin1 = '';
+  const chunkSize = 32768;
+  for (let i = 0; i < pdfBytes.length; i += chunkSize) {
+    const sub = pdfBytes.subarray(i, Math.min(pdfBytes.length, i + chunkSize));
+    latin1 += String.fromCharCode.apply(null, Array.from(sub));
+  }
+
+  const regex = /\/Filter\s*\/DCTDecode\s*\/Length\s+(\d+)\s*>>\s*stream\r?\n/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(latin1)) !== null) {
+    const streamByteLen = parseInt(match[1], 10);
+    const streamStart = match.index + match[0].length;
+    if (streamByteLen > 0 && streamStart + streamByteLen <= pdfBytes.length) {
+      pages.push(pdfBytes.subarray(streamStart, streamStart + streamByteLen));
+    }
+  }
+  return pages;
+}
+
+/**
  * Clamp a page index between 0 and totalPages - 1.
  */
 export function clampPageIndex(index: number, totalPages: number = TOTAL_PAGES): number {
@@ -190,8 +221,8 @@ export function formatPageIndicator(pageIndex: number, totalPages: number = TOTA
 }
 
 /**
- * Compute integer percentage (0..100) for preloading and decoding magazine page images.
- * Reaches 100 only when all images (loadedCount >= totalCount) have finished rendering.
+ * Compute integer percentage (0..100) for preloading and decoding magazine PDF pages.
+ * Reaches 100 only when all PDF pages (loadedCount >= totalCount) have finished rendering.
  */
 export function calculatePreloadProgress(
   loadedCount: number,
@@ -212,20 +243,16 @@ export function calculatePreloadProgress(
 export function computeTreePixelGrowthThreshold(xNorm: number, yNorm: number): number {
   const dxCenter = Math.abs(xNorm - 0.5);
 
-  // Region 1: Root system at the base (yNorm >= 0.72)
   if (yNorm >= 0.72) {
     const rootSpread = Math.hypot((xNorm - 0.5) * 1.15, (yNorm - 0.74) * 1.35);
     return Math.min(0.3, Math.max(0.0, rootSpread * 0.58));
   }
 
-  // Region 2: Twisted central trunk core (0.46 <= yNorm < 0.72 and near center axis)
   if (yNorm >= 0.46 && dxCenter < 0.16) {
-    const trunkProgress = (0.72 - yNorm) / (0.72 - 0.46); // 0 at base -> 1 at crown fork
+    const trunkProgress = (0.72 - yNorm) / (0.72 - 0.46);
     return 0.16 + trunkProgress * 0.34 + dxCenter * 0.25;
   }
 
-  // Region 3: Circuit trace canopy & weeping lateral PCB traces
-  // Grows radially outward from the trunk crown bifurcation point (0.50, 0.48)
   const radialFromFork = Math.hypot((xNorm - 0.5) * 1.08, (yNorm - 0.48) * 0.96);
   const upwardLift = Math.max(0, 0.52 - yNorm) * 0.22;
   const rawCanopy = 0.40 + radialFromFork * 0.92 + upwardLift;
@@ -244,7 +271,6 @@ export function getPageSide(pageNumber: number, totalPages: number = TOTAL_PAGES
 
 /**
  * Compute camera preset angles for the 3D background studio based on active page index.
- * Supports pageIndex = -1 for the initial 3D studio loader state.
  */
 export function getCameraTargetForPage(pageIndex: number): {
   azimuth: number;
@@ -257,12 +283,12 @@ export function getCameraTargetForPage(pageIndex: number): {
   }
   const clamped = clampPageIndex(pageIndex, TOTAL_PAGES);
   const presets = [
-    { azimuth: 0.15, elevation: 0.42, distance: 8.8, focusY: 0.2 },   // Page 1: Front Cover
-    { azimuth: -0.32, elevation: 0.50, distance: 8.3, focusY: 0.12 }, // Page 2: TOC
-    { azimuth: 0.0, elevation: 0.36, distance: 7.9, focusY: 0.15 },   // Page 3: Editorial Spread L
-    { azimuth: 0.24, elevation: 0.38, distance: 8.0, focusY: 0.15 },  // Page 4: Editorial Spread R
-    { azimuth: -0.42, elevation: 0.30, distance: 7.6, focusY: 0.28 }, // Page 5: Photo Feature
-    { azimuth: 0.52, elevation: 0.46, distance: 9.0, focusY: 0.2 },   // Page 6: Back Cover
+    { azimuth: 0.15, elevation: 0.42, distance: 8.8, focusY: 0.2 },
+    { azimuth: -0.32, elevation: 0.50, distance: 8.3, focusY: 0.12 },
+    { azimuth: 0.0, elevation: 0.36, distance: 7.9, focusY: 0.15 },
+    { azimuth: 0.24, elevation: 0.38, distance: 8.0, focusY: 0.15 },
+    { azimuth: -0.42, elevation: 0.30, distance: 7.6, focusY: 0.28 },
+    { azimuth: 0.52, elevation: 0.46, distance: 9.0, focusY: 0.2 },
   ];
   return presets[clamped] || presets[0];
 }
