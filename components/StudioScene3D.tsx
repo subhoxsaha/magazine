@@ -52,11 +52,8 @@ export default function StudioScene3D({
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    // 2. Clean Deep Space Scene, Fog & Camera Setup (Pure Dynamic Wave Only)
+    // 2. Transparent Scene Setup (Layers cleanly over the Circuit Tree & IC Trace Background)
     const scene = new THREE.Scene();
-    const bgColor = new THREE.Color(0x05080f);
-    scene.background = bgColor;
-    scene.fog = new THREE.FogExp2(0x05080f, 0.022);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -64,121 +61,79 @@ export default function StudioScene3D({
     camera.position.set(1.3, 2.2, 8.6);
     camera.lookAt(0, 0.15, 0);
 
-    // 3. Renderer & Color Pipeline
+    // 3. Transparent WebGLRenderer Pipeline
     const renderer = new THREE.WebGLRenderer({
+      alpha: true,
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: isSoftwareGl,
     });
+    renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.28;
+    renderer.toneMappingExposure = 1.2;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
 
     container.appendChild(renderer.domElement);
 
-    // 4. Studio Environment Map for Metallic & Emissive Specular Highlights
+    // 4. Studio Environment Map
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTexture;
     pmremGenerator.dispose();
 
-    // 5. Pure 3D Dynamic Electromagnetic Wave Group (All circuit sheets, floors, and props removed)
+    // 5. Delicate 3D Circuit Via Nodes Wave Group behind the Magazine (Centered so it never obscures Top-Right IC)
     const waveGroup = new THREE.Group();
-    waveGroup.position.set(0, 0.1, -0.6);
+    waveGroup.position.set(-0.6, -0.1, -1.2);
     scene.add(waveGroup);
 
-    const matElectricFieldGlow = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 2.2,
-      roughness: 0.15,
-      metalness: 0.15,
+    const matPrimaryTrace = new THREE.MeshStandardMaterial({
+      color: 0x181b20,
+      roughness: 0.25,
+      metalness: 0.6,
     });
 
-    const matMagneticFieldGlow = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 2.1,
-      roughness: 0.16,
-      metalness: 0.2,
-    });
-
-    const matCrestNode = new THREE.MeshStandardMaterial({
-      color: 0x99f6e4,
-      emissive: 0x14b8a6,
-      emissiveIntensity: 2.8,
-      roughness: 0.1,
-    });
-
-    const matAxisSpine = new THREE.MeshPhysicalMaterial({
-      color: 0xf59e42,
-      emissive: 0x7c2d12,
-      emissiveIntensity: 0.6,
+    const matViaNode = new THREE.MeshStandardMaterial({
+      color: 0x111318,
       roughness: 0.2,
-      metalness: 0.9,
-      clearcoat: 0.5,
+      metalness: 0.7,
     });
 
-    // High-density 3D Transverse Electromagnetic Wave (Orthogonal E-Field Cyan & B-Field Gold Vectors)
-    const waveSamples = 88;
-    const waveBarGeo = new THREE.CylinderGeometry(0.036, 0.036, 1.0, 12);
+    // Fine 3D Circuit Trace Stems & Via Nodes
+    const waveSamples = 48;
+    const waveBarGeo = new THREE.CylinderGeometry(0.012, 0.012, 1.0, 8);
 
     const eFieldInstanced = new THREE.InstancedMesh(
       waveBarGeo,
-      matElectricFieldGlow,
+      matPrimaryTrace,
       waveSamples
     );
     eFieldInstanced.frustumCulled = false;
     waveGroup.add(eFieldInstanced);
 
-    const bFieldInstanced = new THREE.InstancedMesh(
-      waveBarGeo,
-      matMagneticFieldGlow,
-      waveSamples
-    );
-    bFieldInstanced.frustumCulled = false;
-    waveGroup.add(bFieldInstanced);
-
-    // Smooth Wave Envelope Crest Spheres riding the tips of E-Field and B-Field vectors
-    const waveTipGeo = new THREE.SphereGeometry(0.062, 12, 12);
+    const waveTipGeo = new THREE.SphereGeometry(0.036, 10, 10);
     const waveTipInstanced = new THREE.InstancedMesh(
       waveTipGeo,
-      matCrestNode,
-      waveSamples * 2
+      matViaNode,
+      waveSamples
     );
     waveTipInstanced.frustumCulled = false;
     waveGroup.add(waveTipInstanced);
 
-    // Central Propagation Axis Spine (k-vector axis)
-    const axisGeo = new THREE.CylinderGeometry(0.02, 0.02, 18.4, 12);
-    axisGeo.rotateZ(Math.PI / 2);
-    const axisMesh = new THREE.Mesh(axisGeo, matAxisSpine);
-    axisMesh.position.set(0, 0, 0);
-    waveGroup.add(axisMesh);
-
-    // 6. Clean 3-Point Lighting Rig for the Dynamic Wave
-    const hemiLight = new THREE.HemisphereLight(0x7dd3fc, 0x09101d, 1.25);
+    // 6. Studio Lighting Rig
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 1.4);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff3e0, 2.4);
+    const keyLight = new THREE.DirectionalLight(0xfffbeb, 2.2);
     keyLight.position.set(4.5, 7.0, 5.0);
     scene.add(keyLight);
-
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.8);
-    rimLight.position.set(-6.0, 4.5, -5.0);
-    scene.add(rimLight);
-
-    const pulsePointLight = new THREE.PointLight(0x14b8a6, 2.8, 14.0);
-    pulsePointLight.position.set(0, 1.2, 2.2);
-    scene.add(pulsePointLight);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
 
-    // 7. Slow, Meditative Wave Propagation Loop
+    // 7. Slow Wave Propagation Loop
     let frameId = 0;
     let currentAzimuth = isIntroRef.current ? -0.48 : 0.15;
     let currentElevation = isIntroRef.current ? 0.36 : 0.24;
@@ -186,31 +141,22 @@ export default function StudioScene3D({
     let lastTime = performance.now();
 
     function applyLightingPreset(mode: 'warm' | 'gallery' | 'nocturne') {
-      if (mode === 'warm') {
-        keyLight.color.setHex(0xfff0dd);
-        keyLight.intensity = 2.4;
-        hemiLight.intensity = 1.25;
-        pulsePointLight.color.setHex(0x14b8a6);
-        pulsePointLight.intensity = 2.8;
-        bgColor.setHex(0x05080f);
-      } else if (mode === 'gallery') {
-        keyLight.color.setHex(0xffffff);
-        keyLight.intensity = 2.8;
-        hemiLight.intensity = 1.5;
-        pulsePointLight.color.setHex(0x38bdf8);
-        pulsePointLight.intensity = 2.5;
-        bgColor.setHex(0x09111e);
+      if (mode === 'nocturne') {
+        matPrimaryTrace.color.setHex(0x38bdf8);
+        matPrimaryTrace.emissive.setHex(0x0284c7);
+        matPrimaryTrace.emissiveIntensity = 1.4;
+
+        matViaNode.color.setHex(0xfbbf24);
+        matViaNode.emissive.setHex(0xd97706);
+        matViaNode.emissiveIntensity = 1.8;
       } else {
-        keyLight.color.setHex(0x7dd3fc);
-        keyLight.intensity = 1.7;
-        hemiLight.intensity = 0.9;
-        pulsePointLight.color.setHex(0xf59e0b);
-        pulsePointLight.intensity = 3.2;
-        bgColor.setHex(0x03050a);
-      }
-      scene.background = bgColor;
-      if (scene.fog instanceof THREE.FogExp2) {
-        scene.fog.color.copy(bgColor);
+        matPrimaryTrace.color.setHex(0x111318);
+        matPrimaryTrace.emissive.setHex(0x000000);
+        matPrimaryTrace.emissiveIntensity = 0;
+
+        matViaNode.color.setHex(0x111318);
+        matViaNode.emissive.setHex(0x000000);
+        matViaNode.emissiveIntensity = 0;
       }
     }
 
@@ -235,50 +181,32 @@ export default function StudioScene3D({
     }
 
     function updateDynamicWave(elapsedSec: number) {
-      const waveSpanX = 18.0;
+      const waveSpanX = 11.2;
       const startX = -waveSpanX / 2;
-      const kWave = 0.95; // Spatial wave number
-      const omega = 0.65; // Slow, smooth propagation speed
-      const maxAmplitude = 1.65;
+      const kWave = 0.95;
+      const omega = 0.55;
+      const maxAmplitude = 0.95;
 
       for (let i = 0; i < waveSamples; i++) {
         const t = i / (waveSamples - 1);
         const x = startX + t * waveSpanX;
         const phase = kWave * x - omega * elapsedSec;
         const amp = Math.sin(phase);
-        const cosAmp = Math.cos(phase * 0.5 + elapsedSec * 0.2);
-        const modulatedAmp = amp * (0.88 + 0.12 * cosAmp);
-        const barLen = Math.max(0.08, Math.abs(modulatedAmp) * maxAmplitude);
+        const barLen = Math.max(0.05, Math.abs(amp) * maxAmplitude);
 
-        // E-Field Vector (Vertical Y oscillation)
-        _dummy.position.set(x, (modulatedAmp * maxAmplitude) / 2, 0);
+        _dummy.position.set(x, (amp * maxAmplitude) / 2, 0);
         _dummy.rotation.set(0, 0, 0);
         _dummy.scale.set(1, barLen, 1);
         _dummy.updateMatrix();
         eFieldInstanced.setMatrixAt(i, _dummy.matrix);
 
-        // E-Field Crest Tip Sphere
-        _dummy.position.set(x, modulatedAmp * maxAmplitude, 0);
-        _dummy.scale.setScalar(0.82 + 0.32 * Math.abs(modulatedAmp));
+        _dummy.position.set(x, amp * maxAmplitude, 0);
+        _dummy.scale.setScalar(0.85 + 0.25 * Math.abs(amp));
         _dummy.updateMatrix();
-        waveTipInstanced.setMatrixAt(i * 2, _dummy.matrix);
-
-        // B-Field Vector (Orthogonal Horizontal Z oscillation)
-        _dummy.position.set(x, 0, (modulatedAmp * maxAmplitude) / 2);
-        _dummy.rotation.set(Math.PI / 2, 0, 0);
-        _dummy.scale.set(1, barLen, 1);
-        _dummy.updateMatrix();
-        bFieldInstanced.setMatrixAt(i, _dummy.matrix);
-
-        // B-Field Crest Tip Sphere
-        _dummy.position.set(x, 0, modulatedAmp * maxAmplitude);
-        _dummy.scale.setScalar(0.82 + 0.32 * Math.abs(modulatedAmp));
-        _dummy.updateMatrix();
-        waveTipInstanced.setMatrixAt(i * 2 + 1, _dummy.matrix);
+        waveTipInstanced.setMatrixAt(i, _dummy.matrix);
       }
 
       eFieldInstanced.instanceMatrix.needsUpdate = true;
-      bFieldInstanced.instanceMatrix.needsUpdate = true;
       waveTipInstanced.instanceMatrix.needsUpdate = true;
     }
 
@@ -292,9 +220,8 @@ export default function StudioScene3D({
       updateDynamicWave(elapsedSec);
 
       const baseTarget = getCameraTargetForPage(pageIndexRef.current);
-      // Gentle, slow orbital camera breathing around the dynamic wave
       const breathAzimuth = baseTarget.azimuth + Math.sin(elapsedSec * 0.16) * 0.05;
-      const breathElevation = (baseTarget.elevation * 0.62) + Math.cos(elapsedSec * 0.12) * 0.02;
+      const breathElevation = baseTarget.elevation * 0.62 + Math.cos(elapsedSec * 0.12) * 0.02;
       const breathDistance = baseTarget.distance + Math.sin(elapsedSec * 0.14) * 0.14;
 
       const factor = isSoftwareGl ? 1 : 1 - Math.exp(-3.5 * Math.max(dt, 0.016));
@@ -355,7 +282,13 @@ export default function StudioScene3D({
       ref={canvasMountRef}
       data-testid="three-studio-canvas"
       aria-hidden="true"
-      className="fixed inset-0 w-screen h-screen pointer-events-none z-0"
+      className={`fixed inset-0 w-screen h-screen pointer-events-none z-[1] transition-opacity duration-1000 ${
+        isIntroLoading
+          ? 'opacity-0'
+          : lightingMode === 'nocturne'
+          ? 'opacity-65'
+          : 'opacity-18'
+      }`}
     />
   );
 }

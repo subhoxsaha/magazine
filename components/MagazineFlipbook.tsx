@@ -3,9 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Image from 'next/image';
 import HTMLFlipBook from 'react-pageflip';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import Page from '@/components/Page';
 import StudioScene3D from '@/components/StudioScene3D';
+import CircuitTreeStudio from '@/components/CircuitTreeStudio';
 import {
   MAGAZINE_PAGE_IMAGES,
   TOC_ENTRIES,
@@ -50,13 +51,14 @@ export default function MagazineFlipbook() {
   );
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [lightingMode, setLightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('warm');
+  const [lightingMode, setLightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('gallery');
 
   // Track which of the 6 hardcoded magazine page images have finished decoding & rendering
   const renderedPagesRef = useRef<Set<number>>(new Set());
   const [renderedCount, setRenderedCount] = useState(0);
   const [loadProgress, setLoadProgress] = useState(0);
   const [isIntroLoading, setIsIntroLoading] = useState(true);
+  const mountTimeRef = useRef<number>(0);
 
   const markPageRendered = useCallback((pageIndex: number) => {
     if (!renderedPagesRef.current.has(pageIndex)) {
@@ -67,6 +69,7 @@ export default function MagazineFlipbook() {
 
   // Preload and decode all 6 hardcoded local magazine image files from /public/images
   useEffect(() => {
+    mountTimeRef.current = performance.now();
     let cancelled = false;
 
     MAGAZINE_PAGE_IMAGES.forEach((asset) => {
@@ -85,7 +88,6 @@ export default function MagazineFlipbook() {
           .decode()
           .then(onDone)
           .catch(() => {
-            // Fallback if decode resolves via standard onload
             onDone();
           });
       } else {
@@ -107,7 +109,8 @@ export default function MagazineFlipbook() {
     };
   }, [markPageRendered]);
 
-  // Smoothly animate loadProgress toward real image-render progress; only reach 100 after all 6 images render
+  // Smoothly animate loadProgress (0% -> 100%) to drive the Circuit Tree Growing Animation,
+  // reaching 100% only after all 6 magazine page images have rendered.
   useEffect(() => {
     const isAutostart =
       typeof window !== 'undefined' && window.location.search.includes('autostart=1');
@@ -123,13 +126,20 @@ export default function MagazineFlipbook() {
     }
 
     let rafId = 0;
-    const step = () => {
+    const minGrowDurationMs = 1550;
+
+    const step = (now: number) => {
+      const elapsed = now - (mountTimeRef.current || now);
+      const timeCap = Math.min(100, Math.round((elapsed / minGrowDurationMs) * 100));
+
       setLoadProgress((prev) => {
         // Hold below 100 until all 6 page images are decoded & rendered
-        const cap = renderedCount >= TOTAL_PAGES ? 100 : Math.min(96, Math.max(targetProgress, prev));
-        if (prev < cap) {
-          const delta = Math.max(1, Math.ceil((cap - prev) * 0.18));
-          return Math.min(cap, prev + delta);
+        const imageCap =
+          renderedCount >= TOTAL_PAGES ? 100 : Math.min(96, Math.max(targetProgress, prev));
+        const effectiveCap = Math.min(imageCap, Math.max(12, timeCap));
+        if (prev < effectiveCap) {
+          const delta = Math.max(1, Math.ceil((effectiveCap - prev) * 0.16));
+          return Math.min(effectiveCap, prev + delta);
         }
         return prev;
       });
@@ -140,12 +150,12 @@ export default function MagazineFlipbook() {
     return () => cancelAnimationFrame(rafId);
   }, [renderedCount]);
 
-  // Once loadProgress reaches 100 (after all 6 images are rendered), smoothly dismiss the 3D preloader
+  // Once loadProgress reaches 100 (after all 6 images are rendered and tree reaches full canopy), dismiss preloader
   useEffect(() => {
     if (loadProgress >= 100 && renderedCount >= TOTAL_PAGES) {
       const isAutostart =
         typeof window !== 'undefined' && window.location.search.includes('autostart=1');
-      const delay = isAutostart ? 40 : 280;
+      const delay = isAutostart ? 30 : 340;
       const timer = window.setTimeout(() => {
         setIsIntroLoading(false);
       }, delay);
@@ -214,7 +224,7 @@ export default function MagazineFlipbook() {
 
   const cycleLighting = useCallback(() => {
     setLightingMode((prev) =>
-      prev === 'warm' ? 'gallery' : prev === 'gallery' ? 'nocturne' : 'warm'
+      prev === 'gallery' ? 'warm' : prev === 'warm' ? 'nocturne' : 'gallery'
     );
   }, []);
 
@@ -224,58 +234,26 @@ export default function MagazineFlipbook() {
       data-rendered-pages={renderedCount}
       className="relative w-screen h-screen overflow-hidden flex flex-col justify-between select-none"
     >
-      {/* Full-Bleed Three.js 3D ECE Electromagnetic Wave Propagation & Current Conduction Scene */}
+      {/* Circuit Tree Preloader (Growing Tree + LOADING 100%) & Permanent Website Circuit Background */}
+      <CircuitTreeStudio
+        loadProgress={loadProgress}
+        isIntroLoading={isIntroLoading}
+        lightingMode={lightingMode}
+      />
+
+      {/* Transparent Three.js 3D Dynamic Circuit Wave Layer behind the Magazine */}
       <StudioScene3D
         currentPageIndex={currentPageIndex}
         lightingMode={lightingMode}
         isIntroLoading={isIntroLoading}
       />
 
-      {/* Minimalist 3D Studio Preloader Overlay (Reaches 100% only after all 6 magazine page images are rendered) */}
-      <AnimatePresence>
-        {isIntroLoading && (
-          <motion.div
-            key="studio-loader"
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0, filter: 'blur(8px)' }}
-            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-            className="fixed inset-0 z-40 pointer-events-none flex flex-col items-center justify-end pb-20 bg-gradient-to-t from-black/75 via-black/20 to-transparent"
-          >
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-              className="flex flex-col items-center gap-3"
-            >
-              <span
-                className="text-2xl sm:text-3xl font-serif tracking-[0.38em] text-[#FBF9F5] uppercase"
-                style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
-              >
-                MONOLITH
-              </span>
-              <div className="w-48 h-[1.5px] bg-white/15 overflow-hidden">
-                <motion.div
-                  className="h-full bg-gradient-to-r from-cyan-400 via-amber-400 to-amber-300"
-                  style={{ width: `${loadProgress}%` }}
-                />
-              </div>
-              <span
-                data-testid="preloader-percentage"
-                className="text-[10px] font-mono tabular-nums tracking-[0.28em] text-stone-300"
-              >
-                {String(loadProgress).padStart(3, '0')}%
-              </span>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Compact Black Glassmorphism Navbar (CSS selector 3: div:nth-of-type(2) > header:nth-of-type(1)) */}
       <motion.header
         initial={{ opacity: 0, y: -18 }}
         animate={{ opacity: isIntroLoading ? 0 : 1, y: isIntroLoading ? -18 : 0 }}
         transition={{ duration: 0.7, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-20 mx-auto mt-2 sm:mt-2.5 flex items-center justify-between gap-2 sm:gap-6 px-3.5 sm:px-4 py-1.5 w-[min(920px,94vw)] rounded-full bg-black/45 backdrop-blur-md border border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.45)]"
+        className="relative z-20 mx-auto mt-2.5 sm:mt-3 flex items-center justify-between gap-2 sm:gap-6 px-3.5 sm:px-4 py-1.5 w-[min(920px,94vw)] rounded-full bg-black/80 backdrop-blur-md border border-white/15 shadow-[0_10px_32px_rgba(0,0,0,0.28)]"
       >
         {/* Zone 1: Single text element wordmark */}
         <a
@@ -293,7 +271,7 @@ export default function MagazineFlipbook() {
         {/* Zone 2: Clean single-line text navigation links */}
         <nav
           aria-label="Magazine sections"
-          className="flex items-center gap-2.5 sm:gap-5 text-[10px] sm:text-[11px] font-medium tracking-wider uppercase text-stone-300/80 overflow-x-auto"
+          className="flex items-center gap-2.5 sm:gap-5 text-[10px] sm:text-[11px] font-medium tracking-wider uppercase text-stone-300/90 overflow-x-auto"
           style={{ fontFamily: 'var(--font-jakarta), sans-serif' }}
         >
           <button
@@ -351,11 +329,15 @@ export default function MagazineFlipbook() {
             type="button"
             onClick={cycleLighting}
             aria-label={`Studio lighting mode: ${lightingMode}`}
-            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-medium text-stone-100 bg-white/10 hover:bg-white/15 backdrop-blur-sm border border-white/15 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-medium text-stone-100 bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/15 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sun className="w-3 h-3 text-amber-400" />
             <span className="hidden sm:inline">
-              {lightingMode === 'warm' ? 'Warm Key' : lightingMode === 'gallery' ? 'Daylight' : 'Nocturne'}
+              {lightingMode === 'gallery'
+                ? 'Paper PCB'
+                : lightingMode === 'warm'
+                ? 'Warm Ivory'
+                : 'Nocturne'}
             </span>
           </button>
         </div>
@@ -363,7 +345,7 @@ export default function MagazineFlipbook() {
 
       {/* Center Interactive Magazine Flipbook Stage (CSS selector 2: div:nth-of-type(2) > main:nth-of-type(1)) */}
       <main
-        className="relative z-10 flex-1 w-full flex items-center justify-center px-3 sm:px-8 pt-1 pb-14 bg-black/10 overflow-hidden"
+        className="relative z-10 flex-1 w-full flex items-center justify-center px-3 sm:px-8 pt-1 pb-14 overflow-hidden"
         style={{ perspective: '1600px' }}
       >
         <motion.div
@@ -492,7 +474,7 @@ export default function MagazineFlipbook() {
         aria-label="Magazine page navigation controls"
       >
         {!dockCollapsed && (
-          <div className="flex items-center gap-2.5 px-2.5 py-1.5 bg-black/50 backdrop-blur-md border border-white/10 rounded-full shadow-[0_12px_36px_rgba(0,0,0,0.6)]">
+          <div className="flex items-center gap-2.5 px-2.5 py-1.5 bg-black/80 backdrop-blur-md border border-white/15 rounded-full shadow-[0_12px_36px_rgba(0,0,0,0.35)]">
             {/* Compact Glassmorphism Previous Button */}
             <button
               type="button"
@@ -509,7 +491,7 @@ export default function MagazineFlipbook() {
             <div
               data-testid="page-indicator"
               aria-live="polite"
-              className="px-2 text-xs font-mono tabular-nums font-medium text-stone-200/90 whitespace-nowrap shrink-0"
+              className="px-2 text-xs font-mono tabular-nums font-medium text-stone-100 whitespace-nowrap shrink-0"
             >
               {formatPageIndicator(currentPageIndex, TOTAL_PAGES)}
             </div>

@@ -18,7 +18,33 @@ export interface MagazinePageAsset {
   isCover: boolean;
 }
 
+export interface CropRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export const TOTAL_PAGES = 6;
+
+/**
+ * Direct reference to the user-provided ECE Circuit Tree, IC Chip, and Circuit Traces sheet.
+ */
+export const CIRCUIT_DESIGN_SHEET_SRC = '/assets/aistudio/IMG-20261201-WA0009_65e37103.jpg';
+
+/**
+ * Verified zero-bleed crop regions from the 1131x1599 circuit design sheet,
+ * isolating the 3 artwork components while excluding handwritten annotations.
+ */
+export const CIRCUIT_SHEET_CROPS: {
+  topRightIC: CropRect;
+  centerTree: CropRect;
+  bottomTraces: CropRect;
+} = {
+  topRightIC: { left: 735, top: 15, width: 385, height: 475 },
+  centerTree: { left: 338, top: 495, width: 464, height: 640 },
+  bottomTraces: { left: 38, top: 1282, width: 950, height: 310 },
+};
 
 /**
  * Hardcoded local magazine page image files served from /public/images.
@@ -174,6 +200,36 @@ export function calculatePreloadProgress(
   if (totalCount <= 0) return 100;
   const clamped = Math.max(0, Math.min(loadedCount, totalCount));
   return Math.round((clamped / totalCount) * 100);
+}
+
+/**
+ * Computes the normalized growth threshold (0.0 to 0.98) for any pixel (xNorm, yNorm in 0..1)
+ * of the Circuit Tree so that as preloader progress rises from 0% to 100%:
+ * 1. The roots anchor and sprout outward from the base (0.00 -> 0.28)
+ * 2. The twisted trunk ascends vertically upward (0.18 -> 0.52)
+ * 3. The PCB circuit branches & hanging traces grow outward from the trunk crown to the terminal via nodes (0.42 -> 0.98).
+ */
+export function computeTreePixelGrowthThreshold(xNorm: number, yNorm: number): number {
+  const dxCenter = Math.abs(xNorm - 0.5);
+
+  // Region 1: Root system at the base (yNorm >= 0.72)
+  if (yNorm >= 0.72) {
+    const rootSpread = Math.hypot((xNorm - 0.5) * 1.15, (yNorm - 0.74) * 1.35);
+    return Math.min(0.3, Math.max(0.0, rootSpread * 0.58));
+  }
+
+  // Region 2: Twisted central trunk core (0.46 <= yNorm < 0.72 and near center axis)
+  if (yNorm >= 0.46 && dxCenter < 0.16) {
+    const trunkProgress = (0.72 - yNorm) / (0.72 - 0.46); // 0 at base -> 1 at crown fork
+    return 0.16 + trunkProgress * 0.34 + dxCenter * 0.25;
+  }
+
+  // Region 3: Circuit trace canopy & weeping lateral PCB traces
+  // Grows radially outward from the trunk crown bifurcation point (0.50, 0.48)
+  const radialFromFork = Math.hypot((xNorm - 0.5) * 1.08, (yNorm - 0.48) * 0.96);
+  const upwardLift = Math.max(0, 0.52 - yNorm) * 0.22;
+  const rawCanopy = 0.40 + radialFromFork * 0.92 + upwardLift;
+  return Math.min(0.98, Math.max(0.36, rawCanopy));
 }
 
 /**

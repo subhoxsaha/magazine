@@ -1,1 +1,19 @@
 @import "tailwindcss";
+
+@keyframes dashPulse {
+  0% {
+    stroke-dashoffset: 260;
+  }
+  100% {
+    stroke-dashoffset: -260;
+  }
+}
+
+@keyframes risePulse {
+  0% {
+    stroke-dashoffset: 240;
+  }
+  100% {
+    stroke-dashoffset: -240;
+  }
+}

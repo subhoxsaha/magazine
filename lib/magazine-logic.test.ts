@@ -4,10 +4,13 @@ import {
   TOTAL_PAGES,
   TOC_ENTRIES,
   MAGAZINE_PAGE_IMAGES,
+  CIRCUIT_DESIGN_SHEET_SRC,
+  CIRCUIT_SHEET_CROPS,
   clampPageIndex,
   getDisplayPageNumber,
   formatPageIndicator,
   calculatePreloadProgress,
+  computeTreePixelGrowthThreshold,
   getPageSide,
   getCameraTargetForPage,
 } from './magazine-logic';
@@ -64,6 +67,24 @@ test('calculatePreloadProgress reaches 100 only when all page images are rendere
   assert.equal(calculatePreloadProgress(3, 6), 50);
   assert.equal(calculatePreloadProgress(5, 6), 83);
   assert.equal(calculatePreloadProgress(6, 6), 100);
+});
+
+test('CIRCUIT_DESIGN_SHEET_SRC and CIRCUIT_SHEET_CROPS reference valid design regions', () => {
+  assert.equal(CIRCUIT_DESIGN_SHEET_SRC, '/assets/aistudio/IMG-20261201-WA0009_65e37103.jpg');
+  assert.ok(CIRCUIT_SHEET_CROPS.centerTree.width > 400);
+  assert.ok(CIRCUIT_SHEET_CROPS.topRightIC.width > 300);
+  assert.ok(CIRCUIT_SHEET_CROPS.bottomTraces.width > 900);
+});
+
+test('computeTreePixelGrowthThreshold orders growth from roots -> trunk -> outer canopy tips', () => {
+  const rootCrown = computeTreePixelGrowthThreshold(0.5, 0.76);
+  const midTrunk = computeTreePixelGrowthThreshold(0.5, 0.58);
+  const innerCanopy = computeTreePixelGrowthThreshold(0.5, 0.36);
+  const outerCanopyTip = computeTreePixelGrowthThreshold(0.15, 0.12);
+
+  assert.ok(rootCrown < midTrunk, 'Root crown should sprout before mid-trunk');
+  assert.ok(midTrunk < innerCanopy, 'Mid-trunk should grow before inner circuit canopy');
+  assert.ok(innerCanopy < outerCanopyTip, 'Inner canopy should branch before outer terminal via nodes');
 });
 
 test('getCameraTargetForPage returns valid camera coordinates for every page', () => {
