@@ -8,12 +8,10 @@ import CircuitTreeStudio from '@/components/CircuitTreeStudio';
 import {
   HARDCODED_MAGAZINE_PDF_FILENAME,
   HARDCODED_MAGAZINE_PDF_SRC,
-  MAGAZINE_PAGE_IMAGES,
-  TOC_ENTRIES,
-  TOTAL_PAGES,
+  HARDCODED_PDF_WORKER_SRC,
   calculatePreloadProgress,
   clampPageIndex,
-  extractPdfPageStreams,
+  getPreloadTargetCount,
 } from '@/lib/magazine-logic';
 
 interface FlipEvent {
@@ -33,42 +31,69 @@ interface FlipBookHandle {
   pageFlip: () => PageFlipInstance | undefined;
 }
 
+interface PdfPageRenderProxy {
+  getViewport: (params: { scale: number }) => { width: number; height: number };
+  render: (params: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: { width: number; height: number };
+  }) => { promise: Promise<void> };
+  cleanup?: () => void;
+}
+
+interface PdfDocumentRenderProxy {
+  numPages: number;
+  getPage: (pageNumber: number) => Promise<PdfPageRenderProxy>;
+}
+
 const emptySubscribe = () => () => {};
 const getClientMountedSnapshot = () => true;
 const getServerMountedSnapshot = () => false;
 
 /**
- * Renders a single PDF page JPEG stream onto an offscreen canvas and resolves with a data URL
- * so every page of the magazine is rendered directly from the parsed /magazine.pdf document.
+ * Renders a single PDF page from the loaded PDF.js document onto an offscreen canvas
+ * and returns a fast blob URL (or data URL fallback).
  */
-async function renderPdfStreamToCanvasUrl(pageStream: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(pageStream.byteLength);
-  copy.set(pageStream);
-  const blob = new Blob([copy.buffer], { type: 'image/jpeg' });
-  const objectUrl = URL.createObjectURL(blob);
+async function renderPdfPageToUrl(
+  pdfDoc: PdfDocumentRenderProxy,
+  pageNumber1Based: number,
+  scale = 1.5
+): Promise<string> {
+  const page = await pdfDoc.getPage(pageNumber1Based);
+  const viewport = page.getViewport({ scale });
 
-  try {
-    const img = new window.Image();
-    img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Failed to decode PDF page stream'));
-      img.src = objectUrl;
-    });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth || 900;
-    canvas.height = img.naturalHeight || 1200;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(objectUrl);
-      return canvas.toDataURL('image/jpeg', 0.92);
-    }
-    return objectUrl;
-  } catch {
-    return objectUrl;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    throw new Error(`Could not create 2D canvas context for page ${pageNumber1Based}`);
   }
+
+  // Crisp paper-white base coat so transparent PDF regions render accurately
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({
+    canvasContext: ctx,
+    viewport,
+  }).promise;
+
+  page.cleanup?.();
+
+  return new Promise<string>((resolve) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(URL.createObjectURL(blob));
+        } else {
+          resolve(canvas.toDataURL('image/jpeg', 0.9));
+        }
+      },
+      'image/jpeg',
+      0.9
+    );
+  });
 }
 
 export default function MagazineFlipbook() {
@@ -83,11 +108,14 @@ export default function MagazineFlipbook() {
   const [isReading, setIsReading] = useState(false);
   const [lightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('gallery');
 
-  // Whole-PDF page rendering state (fetched & parsed from /public/magazine.pdf)
+  // Dynamic PDF document state loaded exclusively from /public/magazine.pdf
   const pdfBlobRef = useRef<Blob | null>(null);
+  const createdObjectUrlsRef = useRef<string[]>([]);
   const renderedPagesRef = useRef<Set<number>>(new Set());
+  const [totalPages, setTotalPages] = useState<number>(0);
   const [pdfPageUrls, setPdfPageUrls] = useState<Record<number, string>>({});
   const [renderedCount, setRenderedCount] = useState(0);
+  const [preloadRenderedCount, setPreloadRenderedCount] = useState(0);
   const [circuitSheetReady, setCircuitSheetReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
   const [isIntroLoading, setIsIntroLoading] = useState(true);
@@ -96,18 +124,34 @@ export default function MagazineFlipbook() {
   // Download button animated UI feedback state: 'idle' | 'downloading' | 'done'
   const [downloadState, setDownloadState] = useState<'idle' | 'downloading' | 'done'>('idle');
   const [downloadProgress, setDownloadProgress] = useState(0);
+  const [downloadCountdown, setDownloadCountdown] = useState<number>(3);
 
-  const markPageRendered = useCallback((pageIndex: number, renderedUrl?: string) => {
-    if (renderedUrl) {
+  const preloadTargetCount = getPreloadTargetCount(totalPages);
+
+  const markPageRendered = useCallback(
+    (pageIndex: number, renderedUrl: string, preloadLimit: number) => {
+      if (renderedUrl.startsWith('blob:')) {
+        createdObjectUrlsRef.current.push(renderedUrl);
+      }
       setPdfPageUrls((prev) =>
         prev[pageIndex] === renderedUrl ? prev : { ...prev, [pageIndex]: renderedUrl }
       );
-    }
-    if (!renderedPagesRef.current.has(pageIndex)) {
-      renderedPagesRef.current.add(pageIndex);
-      setRenderedCount(renderedPagesRef.current.size);
-    }
-  }, []);
+      if (!renderedPagesRef.current.has(pageIndex)) {
+        renderedPagesRef.current.add(pageIndex);
+        const totalDone = renderedPagesRef.current.size;
+        setRenderedCount(totalDone);
+
+        let priorityDone = 0;
+        for (let i = 0; i < preloadLimit; i++) {
+          if (renderedPagesRef.current.has(i)) {
+            priorityDone++;
+          }
+        }
+        setPreloadRenderedCount(priorityDone);
+      }
+    },
+    []
+  );
 
   const handleCircuitSheetReady = useCallback(() => {
     if (growStartTimeRef.current === 0) {
@@ -116,65 +160,88 @@ export default function MagazineFlipbook() {
     setCircuitSheetReady(true);
   }, []);
 
-  // Fetch the single hardcoded PDF file (/magazine.pdf from /public/magazine.pdf) and render all 6 pages
+  // Load and render all pages directly from /public/magazine.pdf via PDF.js (no fallback to old static images)
   useEffect(() => {
     let cancelled = false;
+    const urlsToCleanup = createdObjectUrlsRef.current;
 
-    async function loadWholeMagazinePdf() {
+    async function loadAndRenderMagazinePdf() {
       try {
-        const res = await fetch(HARDCODED_MAGAZINE_PDF_SRC);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // Always bypass browser HTTP cache so updating /public/magazine.pdf reflects immediately
+        const res = await fetch(HARDCODED_MAGAZINE_PDF_SRC, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Failed to fetch ${HARDCODED_MAGAZINE_PDF_SRC}: HTTP ${res.status}`);
+        }
         const arrayBuf = await res.arrayBuffer();
         if (cancelled) return;
 
-        pdfBlobRef.current = new Blob([arrayBuf], { type: 'application/pdf' });
-        const pdfBytes = new Uint8Array(arrayBuf);
-        const pageStreams = extractPdfPageStreams(pdfBytes);
+        // Keep a copy of the raw PDF blob for instant download
+        pdfBlobRef.current = new Blob([arrayBuf.slice(0)], { type: 'application/pdf' });
 
-        if (pageStreams.length > 0) {
-          for (let i = 0; i < pageStreams.length; i++) {
-            if (cancelled) return;
-            const renderedUrl = await renderPdfStreamToCanvasUrl(pageStreams[i]);
-            if (!cancelled) {
-              markPageRendered(i, renderedUrl);
+        // Dynamically load pdfjs-dist in the browser and configure the local worker from /public/pdf.worker.min.mjs
+        const pdfjsLib = await import('pdfjs-dist');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = HARDCODED_PDF_WORKER_SRC;
+
+        const loadingTask = pdfjsLib.getDocument({
+          data: new Uint8Array(arrayBuf),
+          cMapPacked: true,
+        });
+        const pdfDoc = (await loadingTask.promise) as unknown as PdfDocumentRenderProxy;
+        if (cancelled) return;
+
+        const numPages = pdfDoc.numPages;
+        const priorityCount = getPreloadTargetCount(numPages);
+        setTotalPages(numPages);
+
+        // Build page queue: render priority pages (0 .. priorityCount - 1) first, then remaining pages
+        const queue: number[] = [];
+        for (let i = 0; i < numPages; i++) {
+          queue.push(i);
+        }
+
+        let cursor = 0;
+        const concurrency = 3;
+
+        async function runWorker() {
+          while (!cancelled) {
+            const idx = cursor++;
+            if (idx >= queue.length) break;
+            const pageIndex = queue[idx];
+            try {
+              const url = await renderPdfPageToUrl(pdfDoc, pageIndex + 1, 1.5);
+              if (!cancelled) {
+                markPageRendered(pageIndex, url, priorityCount);
+              }
+            } catch (pageErr) {
+              console.error(`Error rendering PDF page ${pageIndex + 1}:`, pageErr);
             }
           }
-        } else {
-          MAGAZINE_PAGE_IMAGES.forEach((asset) => markPageRendered(asset.pageIndex, asset.src));
         }
-      } catch {
-        if (!cancelled) {
-          MAGAZINE_PAGE_IMAGES.forEach((asset) => markPageRendered(asset.pageIndex, asset.src));
-        }
+
+        const workers = Array.from({ length: Math.min(concurrency, numPages) }, () => runWorker());
+        await Promise.all(workers);
+      } catch (err) {
+        console.error('Failed to load /magazine.pdf:', err);
       }
     }
 
-    loadWholeMagazinePdf();
-
-    // Safety fallback so the preloader never hangs in background tabs
-    const fallbackTimer = window.setTimeout(() => {
-      if (!cancelled) {
-        if (growStartTimeRef.current === 0) {
-          growStartTimeRef.current = performance.now();
-        }
-        setCircuitSheetReady(true);
-        MAGAZINE_PAGE_IMAGES.forEach((asset) => markPageRendered(asset.pageIndex));
-      }
-    }, 3600);
+    loadAndRenderMagazinePdf();
 
     return () => {
       cancelled = true;
-      window.clearTimeout(fallbackTimer);
+      urlsToCleanup.forEach((u) => URL.revokeObjectURL(u));
     };
   }, [markPageRendered]);
 
   // Smoothly animate loadProgress (0% -> 100%) over a 3.0s observable tree-growth curve once the
-  // circuit tree sheet is ready, reaching 100% only after all 6 PDF pages have rendered.
+  // circuit tree sheet is ready, reaching 100% once the priority PDF pages have rendered.
   useEffect(() => {
+    if (totalPages <= 0) return;
+
     const isAutostart =
       typeof window !== 'undefined' && window.location.search.includes('autostart=1');
 
-    if (isAutostart && renderedCount >= TOTAL_PAGES) {
+    if (isAutostart && preloadRenderedCount >= preloadTargetCount) {
       const t = window.setTimeout(() => {
         setLoadProgress(100);
         setIsIntroLoading(false);
@@ -187,7 +254,7 @@ export default function MagazineFlipbook() {
       growStartTimeRef.current = performance.now();
     }
 
-    const targetProgress = calculatePreloadProgress(renderedCount, TOTAL_PAGES);
+    const targetProgress = calculatePreloadProgress(preloadRenderedCount, preloadTargetCount);
     let rafId = 0;
     const growDurationMs = 3000;
 
@@ -199,7 +266,9 @@ export default function MagazineFlipbook() {
 
       setLoadProgress((prev) => {
         const pdfCap =
-          renderedCount >= TOTAL_PAGES ? 100 : Math.min(96, Math.max(targetProgress, prev));
+          preloadRenderedCount >= preloadTargetCount
+            ? 100
+            : Math.min(96, Math.max(targetProgress, prev));
         const nextVal = Math.min(pdfCap, timeCap);
         return Math.max(prev, nextVal);
       });
@@ -209,11 +278,11 @@ export default function MagazineFlipbook() {
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [renderedCount, circuitSheetReady]);
+  }, [totalPages, preloadRenderedCount, preloadTargetCount, circuitSheetReady]);
 
   // Hold briefly at 100% so the completed Circuit Tree is clearly visible, then reveal the unread magazine
   useEffect(() => {
-    if (loadProgress >= 100 && renderedCount >= TOTAL_PAGES) {
+    if (totalPages > 0 && loadProgress >= 100 && preloadRenderedCount >= preloadTargetCount) {
       const isAutostart =
         typeof window !== 'undefined' && window.location.search.includes('autostart=1');
       const delay = isAutostart ? 30 : 480;
@@ -222,36 +291,44 @@ export default function MagazineFlipbook() {
       }, delay);
       return () => window.clearTimeout(timer);
     }
-  }, [loadProgress, renderedCount]);
+  }, [totalPages, loadProgress, preloadRenderedCount, preloadTargetCount]);
 
-  const handleFlip = useCallback((e: FlipEvent) => {
-    if (typeof e?.data === 'number') {
-      const nextIdx = clampPageIndex(e.data, TOTAL_PAGES);
-      setCurrentPageIndex(nextIdx);
-      if (nextIdx > 0) {
-        setIsReading(true);
+  const activeTotalPages = Math.max(1, totalPages);
+
+  const handleFlip = useCallback(
+    (e: FlipEvent) => {
+      if (typeof e?.data === 'number') {
+        const nextIdx = clampPageIndex(e.data, activeTotalPages);
+        setCurrentPageIndex(nextIdx);
+        if (nextIdx > 0) {
+          setIsReading(true);
+        }
       }
-    }
-  }, []);
+    },
+    [activeTotalPages]
+  );
 
-  const jumpToPage = useCallback((pageIndex: number) => {
-    const target = clampPageIndex(pageIndex, TOTAL_PAGES);
-    const flipInstance = bookRef.current?.pageFlip?.();
-    if (flipInstance && typeof flipInstance.flip === 'function') {
-      flipInstance.flip(target);
-      setCurrentPageIndex(target);
-    } else {
-      setCurrentPageIndex(target);
-    }
-  }, []);
+  const jumpToPage = useCallback(
+    (pageIndex: number) => {
+      const target = clampPageIndex(pageIndex, activeTotalPages);
+      const flipInstance = bookRef.current?.pageFlip?.();
+      if (flipInstance && typeof flipInstance.flip === 'function') {
+        flipInstance.flip(target);
+        setCurrentPageIndex(target);
+      } else {
+        setCurrentPageIndex(target);
+      }
+    },
+    [activeTotalPages]
+  );
 
   // Enter Reading State from Unread State
   const handleStartReading = useCallback(() => {
     setIsReading(true);
-    if (currentPageIndex === 0) {
+    if (currentPageIndex === 0 && activeTotalPages > 1) {
       jumpToPage(1);
     }
-  }, [currentPageIndex, jumpToPage]);
+  }, [currentPageIndex, activeTotalPages, jumpToPage]);
 
   // Return to Unread State & Front Cover ("Home" SVG button)
   const handleReturnHome = useCallback(() => {
@@ -272,31 +349,35 @@ export default function MagazineFlipbook() {
     if (flipInstance && typeof flipInstance.flipPrev === 'function') {
       flipInstance.flipPrev();
     } else {
-      setCurrentPageIndex((prev) => clampPageIndex(prev - 1, TOTAL_PAGES));
+      setCurrentPageIndex((prev) => clampPageIndex(prev - 1, activeTotalPages));
     }
-  }, [currentPageIndex]);
+  }, [currentPageIndex, activeTotalPages]);
 
   const handleNextPage = useCallback(() => {
     const flipInstance = bookRef.current?.pageFlip?.();
     if (flipInstance && typeof flipInstance.flipNext === 'function') {
       flipInstance.flipNext();
     } else {
-      setCurrentPageIndex((prev) => clampPageIndex(prev + 1, TOTAL_PAGES));
+      setCurrentPageIndex((prev) => clampPageIndex(prev + 1, activeTotalPages));
     }
-  }, []);
+  }, [activeTotalPages]);
 
-  // Animated PDF Download Handler with multi-stage SVG progress & checkmark feedback
+  // Animated PDF Download Handler with 3-2-1 internal countdown & monochrome SVG feedback
   const handleDownloadPdf = useCallback(() => {
     if (downloadState !== 'idle') return;
     setDownloadState('downloading');
     setDownloadProgress(0);
+    setDownloadCountdown(3);
 
     const start = performance.now();
-    const duration = 720;
+    const duration = 1200; // 400ms per countdown step (3 -> 2 -> 1)
 
     const tick = (now: number) => {
       const p = Math.min(1, (now - start) / duration);
       setDownloadProgress(Math.round(p * 100));
+      const remainingStep = Math.max(1, Math.min(3, Math.ceil((1 - p) * 3)));
+      setDownloadCountdown(remainingStep);
+
       if (p < 1) {
         requestAnimationFrame(tick);
       } else {
@@ -318,7 +399,8 @@ export default function MagazineFlipbook() {
         window.setTimeout(() => {
           setDownloadState('idle');
           setDownloadProgress(0);
-        }, 1400);
+          setDownloadCountdown(3);
+        }, 1050);
       }
     };
 
@@ -361,8 +443,11 @@ export default function MagazineFlipbook() {
 
   return (
     <div
-      data-state={isIntroLoading ? 'loading' : isReading ? `reading-page-${currentPageIndex + 1}` : 'unread'}
+      data-state={
+        isIntroLoading ? 'loading' : isReading ? `reading-page-${currentPageIndex + 1}` : 'unread'
+      }
       data-reading={isReading ? 'true' : 'false'}
+      data-total-pages={totalPages}
       data-rendered-pages={renderedCount}
       data-pdf-source={HARDCODED_MAGAZINE_PDF_SRC}
       className="relative w-screen h-screen overflow-hidden flex flex-col justify-center select-none"
@@ -375,7 +460,7 @@ export default function MagazineFlipbook() {
         onSheetReady={handleCircuitSheetReady}
       />
 
-      {/* Center Interactive Magazine Flipbook Stage (Rendered from /public/magazine.pdf) */}
+      {/* Center Interactive Magazine Flipbook Stage (Rendered 100% from /public/magazine.pdf) */}
       <main
         className="relative z-10 flex-1 w-full flex items-center justify-center px-4 sm:px-8 pt-4 pb-16 overflow-hidden"
         style={{ perspective: '1600px' }}
@@ -389,7 +474,7 @@ export default function MagazineFlipbook() {
               ? 0.65
               : !isReading
               ? 0.72
-              : currentPageIndex === 0 || currentPageIndex === TOTAL_PAGES - 1
+              : currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
               ? 0.82
               : 0.94,
             rotateY: isIntroLoading ? -22 : 0,
@@ -405,17 +490,18 @@ export default function MagazineFlipbook() {
             className={`w-full h-full flex items-center justify-center transition-transform duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               currentPageIndex === 0
                 ? 'md:-translate-x-1/4'
-                : currentPageIndex === TOTAL_PAGES - 1
+                : currentPageIndex === activeTotalPages - 1
                 ? 'md:translate-x-1/4'
                 : 'translate-x-0'
             }`}
           >
-            {!isMounted ? (
+            {!isMounted || totalPages <= 0 ? (
               <div className="w-[310px] sm:w-[440px] h-[430px] sm:h-[600px] flex items-center justify-center" />
             ) : (
               <HTMLFlipBook
+                key={`pdf-flipbook-${totalPages}`}
                 ref={bookRef}
-                width={440}
+                width={424}
                 height={600}
                 size="stretch"
                 minWidth={260}
@@ -440,54 +526,42 @@ export default function MagazineFlipbook() {
                 className="magazine-flipbook mx-auto transition-transform duration-700 ease-out group-hover/magazine:scale-[1.015]"
                 onFlip={handleFlip}
               >
-                {MAGAZINE_PAGE_IMAGES.map((pageAsset) => {
-                  const pdfRenderedSrc = pdfPageUrls[pageAsset.pageIndex] || pageAsset.src;
+                {Array.from({ length: totalPages }, (_, pageIndex) => {
+                  const pageNumber = pageIndex + 1;
+                  const isCover = pageNumber === 1 || pageNumber === totalPages;
+                  const pdfRenderedSrc = pdfPageUrls[pageIndex];
+
                   return (
                     <Page
-                      key={pageAsset.pageNumber}
-                      pageNumber={pageAsset.pageNumber}
-                      isCover={pageAsset.isCover}
+                      key={pageNumber}
+                      pageNumber={pageNumber}
+                      totalPages={totalPages}
+                      isCover={isCover}
                     >
-                      <div className="relative w-full h-full overflow-hidden bg-stone-950">
-                        {/* Page rendered directly from the parsed /public/magazine.pdf stream */}
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={pdfRenderedSrc}
-                          alt={pageAsset.alt}
-                          decoding="async"
-                          data-pdf-page={pageAsset.pageNumber}
-                          className="object-cover object-center w-full h-full select-none pointer-events-none will-change-transform transition-transform duration-700"
-                        />
+                      <div className="relative w-full h-full overflow-hidden bg-white">
+                        {pdfRenderedSrc ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={pdfRenderedSrc}
+                            alt={`Magazine PDF Page ${pageNumber} of ${totalPages}`}
+                            decoding="async"
+                            data-pdf-page={pageNumber}
+                            className="object-fill object-center w-full h-full select-none pointer-events-none"
+                          />
+                        ) : (
+                          <div
+                            data-pdf-page-loading={pageNumber}
+                            className="w-full h-full flex items-center justify-center bg-[#FAF8F5]"
+                          >
+                            <div className="w-7 h-7 rounded-full border-2 border-stone-300 border-t-stone-800 animate-spin" />
+                          </div>
+                        )}
 
                         {/* Subtle physical print sheen & vignette */}
                         <div
                           aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/18 via-transparent to-white/8"
+                          className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/10 via-transparent to-white/5"
                         />
-
-                        {/* Transparent Clickable TOC Chapter Hotspots on Page 2 */}
-                        {pageAsset.pageNumber === 2 && (
-                          <div
-                            className="absolute left-[10%] right-[48%] top-[22%] bottom-[12%] z-20 flex flex-col justify-between"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onMouseDown={(e) => e.stopPropagation()}
-                          >
-                            {TOC_ENTRIES.slice(1).map((item) => (
-                              <button
-                                key={item.id}
-                                type="button"
-                                aria-label={`Jump to ${item.title}`}
-                                data-testid={`toc-jump-${item.pageIndex}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setIsReading(true);
-                                  jumpToPage(item.pageIndex);
-                                }}
-                                className="w-full flex-1 rounded transition-colors bg-transparent hover:bg-amber-900/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-700/50 cursor-pointer"
-                              />
-                            ))}
-                          </div>
-                        )}
                       </div>
                     </Page>
                   );
@@ -593,7 +667,7 @@ export default function MagazineFlipbook() {
                   type="button"
                   data-testid="btn-next"
                   onClick={handleNextPage}
-                  disabled={currentPageIndex >= TOTAL_PAGES - 1}
+                  disabled={currentPageIndex >= activeTotalPages - 1}
                   aria-label="Next Page"
                   title="Next Page"
                   whileHover={{ scale: 1.08 }}
@@ -644,26 +718,21 @@ export default function MagazineFlipbook() {
             )}
           </AnimatePresence>
 
-          {/* DOWNLOAD PDF BUTTON (SVG ONLY WITH ANIMATED RING & CHECKMARK FEEDBACK) */}
+          {/* DOWNLOAD PDF BUTTON (MONOCHROME WITH INTERNAL 3-2-1 SVG COUNTDOWN & RING) */}
           <motion.button
             layout
             type="button"
             data-testid="btn-download"
             data-download-state={downloadState}
+            data-download-countdown={downloadState === 'downloading' ? downloadCountdown : undefined}
             onClick={handleDownloadPdf}
             aria-label="Download Magazine PDF"
             title="Download Magazine PDF"
             whileHover={{ scale: 1.08 }}
             whileTap={{ scale: 0.92 }}
-            className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center border transition-colors cursor-pointer group ${
-              downloadState === 'done'
-                ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300'
-                : downloadState === 'downloading'
-                ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
-                : 'bg-white/10 hover:bg-white/20 border-white/15 text-white'
-            }`}
+            className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 border border-white/15 text-stone-100 transition-transform cursor-pointer"
           >
-            {/* Animated SVG Circular Progress Ring during Download */}
+            {/* Monochrome SVG Circular Countdown Ring */}
             {downloadState !== 'idle' && (
               <svg
                 viewBox="0 0 36 36"
@@ -675,7 +744,7 @@ export default function MagazineFlipbook() {
                   r="15"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.6"
                   className="opacity-20"
                 />
                 <circle
@@ -684,58 +753,76 @@ export default function MagazineFlipbook() {
                   r="15"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.2"
+                  strokeWidth="1.9"
                   strokeLinecap="round"
                   strokeDasharray={circumference}
                   strokeDashoffset={downloadState === 'done' ? 0 : strokeDashoffset}
-                  className="transition-all duration-100"
+                  className="transition-all duration-75"
                 />
               </svg>
             )}
 
             <AnimatePresence mode="wait" initial={false}>
-              {downloadState === 'done' ? (
-                /* Animated Checkmark SVG on Download Completion */
+              {downloadState === 'downloading' ? (
+                /* Compact SVG Countdown Number (3 -> 2 -> 1) Inside Button */
+                <motion.svg
+                  key={`countdown-${downloadCountdown}`}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  initial={{ scale: 0.6, opacity: 0, y: 2 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.6, opacity: 0, y: -2 }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
+                >
+                  <text
+                    x="12"
+                    y="16.2"
+                    textAnchor="middle"
+                    fill="currentColor"
+                    fontSize="12.5"
+                    fontWeight="700"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                  >
+                    {downloadCountdown}
+                  </text>
+                </motion.svg>
+              ) : downloadState === 'done' ? (
+                /* Monochrome Checkmark SVG on Download Completion */
                 <motion.svg
                   key="icon-done"
                   viewBox="0 0 24 24"
                   fill="none"
-                  initial={{ scale: 0.5, opacity: 0, rotate: -15 }}
-                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                  exit={{ scale: 0.5, opacity: 0 }}
+                  initial={{ scale: 0.55, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.55, opacity: 0 }}
                   transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                  className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-emerald-400"
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
                 >
                   <path
-                    d="M5 13l4 4L19 7"
+                    d="M5.5 12.8l4.2 4.2L18.5 7.5"
                     stroke="currentColor"
-                    strokeWidth="2.3"
+                    strokeWidth="2.1"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                 </motion.svg>
               ) : (
-                /* Download Arrow & Tray SVG (pulses downward while downloading) */
+                /* Clean Monochrome Download Arrow & Tray SVG */
                 <motion.svg
                   key="icon-download"
                   viewBox="0 0 24 24"
                   fill="none"
-                  animate={
-                    downloadState === 'downloading'
-                      ? { y: [0, 2.5, 0] }
-                      : { y: 0 }
-                  }
-                  transition={
-                    downloadState === 'downloading'
-                      ? { repeat: Infinity, duration: 0.55 }
-                      : { duration: 0.2 }
-                  }
-                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100 group-hover:text-amber-300 transition-colors"
+                  initial={{ scale: 0.8, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.8, opacity: 0 }}
+                  transition={{ duration: 0.18 }}
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
                 >
                   <path
-                    d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v1.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V17"
+                    d="M12 4v11m0 0l-3.75-3.75M12 15l3.75-3.75M4.5 17.25v1.25A1.5 1.5 0 006 20h12a1.5 1.5 0 001.5-1.5v-1.25"
                     stroke="currentColor"
-                    strokeWidth="1.9"
+                    strokeWidth="1.85"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />

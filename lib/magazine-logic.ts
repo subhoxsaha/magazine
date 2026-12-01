@@ -28,10 +28,21 @@ export interface CropRect {
 export const TOTAL_PAGES = 6;
 
 /**
- * Hardcoded single PDF file in /public folder containing the complete 6-page magazine.
+ * Hardcoded single PDF file in /public folder containing the complete magazine.
  */
 export const HARDCODED_MAGAZINE_PDF_SRC = '/magazine.pdf';
-export const HARDCODED_MAGAZINE_PDF_FILENAME = 'MONOLITH-Issue-XIV.pdf';
+export const HARDCODED_MAGAZINE_PDF_FILENAME = 'magazine.pdf';
+export const HARDCODED_PDF_WORKER_SRC = '/pdf.worker.min.mjs';
+
+/**
+ * Computes the number of priority PDF pages to render during the initial preloader animation
+ * before opening the magazine (all pages for short PDFs, or the first 16 pages for large 80+ page issues
+ * while remaining pages continue rendering in the background).
+ */
+export function getPreloadTargetCount(totalPages: number): number {
+  if (totalPages <= 0) return 1;
+  return Math.min(totalPages, 16);
+}
 
 /**
  * Direct reference to the user-provided ECE Circuit Tree, IC Chip, and Circuit Traces sheet.

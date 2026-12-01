@@ -6,6 +6,7 @@ import { getPageSide, TOTAL_PAGES } from '@/lib/magazine-logic';
 export interface PageProps {
   children: React.ReactNode;
   pageNumber: number;
+  totalPages?: number;
   isCover?: boolean;
   className?: string;
 }
@@ -15,8 +16,8 @@ export interface PageProps {
  * Styled like tactile archival paper or hardcover linen with subtle spine shading and tabular page numbers.
  */
 export const Page = React.forwardRef<HTMLDivElement, PageProps>(
-  ({ children, pageNumber, isCover = false, className = '' }, ref) => {
-    const side = getPageSide(pageNumber, TOTAL_PAGES);
+  ({ children, pageNumber, totalPages = TOTAL_PAGES, isCover = false, className = '' }, ref) => {
+    const side = getPageSide(pageNumber, totalPages);
     const isLeft = side === 'left' || side === 'cover-back';
     const isRight = side === 'right' || side === 'cover-front';
 
