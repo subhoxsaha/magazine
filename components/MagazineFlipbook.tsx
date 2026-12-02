@@ -1,6 +1,15 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import HTMLFlipBook from 'react-pageflip';
 import { motion, AnimatePresence } from 'motion/react';
 import Page from '@/components/Page';
@@ -20,6 +29,13 @@ interface FlipEvent {
   data: number;
 }
 
+interface InternalFlipPage {
+  getDensity?: () => 'hard' | 'soft';
+  setDrawingDensity?: (density: 'hard' | 'soft') => void;
+  setHardDrawingAngle?: (angle: number) => void;
+  setHardAngle?: (angle: number) => void;
+}
+
 interface PageFlipInstance {
   flip: (pageIndex: number, corner?: 'top' | 'bottom') => void;
   flipNext: (corner?: 'top' | 'bottom') => void;
@@ -27,6 +43,16 @@ interface PageFlipInstance {
   turnToPage: (pageIndex: number) => void;
   getCurrentPageIndex: () => number;
   getPageCount: () => number;
+  getRender?: () => {
+    finishAnimation?: () => void;
+    update?: () => void;
+  };
+  getFlipController?: () => {
+    reset?: () => void;
+  };
+  getPageCollection?: () => {
+    getPages?: () => InternalFlipPage[];
+  };
 }
 
 interface FlipBookHandle {
@@ -50,6 +76,66 @@ interface PdfDocumentRenderProxy {
 const emptySubscribe = () => () => {};
 const getClientMountedSnapshot = () => true;
 const getServerMountedSnapshot = () => false;
+
+const FLIPBOOK_EMPTY_STYLE: React.CSSProperties = {};
+const PdfPagesContext = createContext<Record<number, string>>({});
+
+/**
+ * Restores interior soft pages in StPageFlip after a hard cover flip so repeated
+ * open/close cycles never leave Page 2 stuck with hard drawing density.
+ */
+function restoreSoftPagesDensity(flipInstance?: PageFlipInstance) {
+  const pages = flipInstance?.getPageCollection?.()?.getPages?.();
+  if (!pages) return;
+  for (let i = 1; i < pages.length - 1; i++) {
+    const p = pages[i];
+    const baseDensity = p?.getDensity?.() ?? 'soft';
+    p?.setDrawingDensity?.(baseDensity);
+    p?.setHardAngle?.(0);
+    p?.setHardDrawingAngle?.(0);
+  }
+}
+
+function PdfPageSheet({
+  pageNumber,
+  pageIndex,
+  totalPages,
+}: {
+  pageNumber: number;
+  pageIndex: number;
+  totalPages: number;
+}) {
+  const pdfPageUrls = useContext(PdfPagesContext);
+  const pdfRenderedSrc = pdfPageUrls[pageIndex];
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-white">
+      {pdfRenderedSrc ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={pdfRenderedSrc}
+          alt={`Magazine PDF Page ${pageNumber} of ${totalPages}`}
+          decoding="async"
+          data-pdf-page={pageNumber}
+          className="object-fill object-center w-full h-full select-none pointer-events-none"
+        />
+      ) : (
+        <div
+          data-pdf-page-loading={pageNumber}
+          className="w-full h-full flex items-center justify-center bg-[#FAF8F5]"
+        >
+          <div className="w-7 h-7 rounded-full border-2 border-stone-300 border-t-stone-800 animate-spin" />
+        </div>
+      )}
+
+      {/* Subtle physical print sheen & vignette */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/10 via-transparent to-white/5"
+      />
+    </div>
+  );
+}
 
 /**
  * Renders a single PDF page from the loaded PDF.js document onto an offscreen canvas
@@ -100,6 +186,9 @@ async function renderPdfPageToUrl(
 
 export default function MagazineFlipbook() {
   const bookRef = useRef<FlipBookHandle | null>(null);
+  const isClosingRef = useRef(false);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const isMounted = useSyncExternalStore(
     emptySubscribe,
     getClientMountedSnapshot,
@@ -312,30 +401,36 @@ export default function MagazineFlipbook() {
 
   const activeTotalPages = Math.max(1, totalPages);
 
+  // Cleanup any open/close timers on unmount
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
   const handleFlip = useCallback(
     (e: FlipEvent) => {
-      if (typeof e?.data === 'number') {
-        const nextIdx = clampPageIndex(e.data, activeTotalPages);
-        setCurrentPageIndex(nextIdx);
-        if (nextIdx > 0) {
-          setIsReading(true);
-        } else {
+      if (typeof e?.data !== 'number') return;
+      const nextIdx = clampPageIndex(e.data, activeTotalPages);
+
+      // While an explicit close action is returning to the front cover, ignore intermediate non-zero spread events
+      if (isClosingRef.current) {
+        if (nextIdx === 0) {
+          isClosingRef.current = false;
+          restoreSoftPagesDensity(bookRef.current?.pageFlip?.());
+          setCurrentPageIndex(0);
           setIsReading(false);
         }
+        return;
       }
-    },
-    [activeTotalPages]
-  );
 
-  const jumpToPage = useCallback(
-    (pageIndex: number) => {
-      const target = clampPageIndex(pageIndex, activeTotalPages);
-      const flipInstance = bookRef.current?.pageFlip?.();
-      if (flipInstance && typeof flipInstance.flip === 'function') {
-        flipInstance.flip(target);
-        setCurrentPageIndex(target);
+      setCurrentPageIndex(nextIdx);
+      if (nextIdx > 0) {
+        setIsReading(true);
       } else {
-        setCurrentPageIndex(target);
+        restoreSoftPagesDensity(bookRef.current?.pageFlip?.());
+        setIsReading(false);
       }
     },
     [activeTotalPages]
@@ -343,28 +438,117 @@ export default function MagazineFlipbook() {
 
   // Enter Reading State from Unread State with smooth visible 3D untilt & page flip
   const handleStartReading = useCallback(() => {
-    setIsReading(true);
-    if (currentPageIndex === 0 && activeTotalPages > 1) {
-      window.setTimeout(() => {
-        jumpToPage(1);
-      }, 120);
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
     }
-  }, [currentPageIndex, activeTotalPages, jumpToPage]);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
 
-  // Return to Unread State & Front Cover ("Home" SVG button) with smooth 3D tilt return
-  const handleReturnHome = useCallback(() => {
-    setIsReading(false);
+    isClosingRef.current = false;
+    setIsReading(true);
+
     const flipInstance = bookRef.current?.pageFlip?.();
-    if (flipInstance && typeof flipInstance.flip === 'function' && currentPageIndex !== 0) {
-      flipInstance.flip(0);
+    flipInstance?.getRender?.()?.finishAnimation?.();
+    restoreSoftPagesDensity(flipInstance);
+
+    if (activeTotalPages > 1) {
+      openTimerRef.current = window.setTimeout(() => {
+        openTimerRef.current = null;
+        if (isClosingRef.current) return;
+        const inst = bookRef.current?.pageFlip?.();
+        if (!inst) {
+          setCurrentPageIndex(1);
+          return;
+        }
+        inst.getRender?.()?.finishAnimation?.();
+        restoreSoftPagesDensity(inst);
+        const actualIdx = inst.getCurrentPageIndex?.() ?? 0;
+        if (actualIdx === 0) {
+          if (typeof inst.flipNext === 'function') {
+            inst.flipNext('top');
+          } else if (typeof inst.flip === 'function') {
+            inst.flip(1);
+          }
+          setCurrentPageIndex(1);
+        }
+      }, 110);
     }
+  }, [activeTotalPages]);
+
+  // Close Magazine & return to Front Cover in Unread State with smooth 3D tilt return
+  const handleReturnHome = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
+    isClosingRef.current = true;
+    setIsReading(false);
     setCurrentPageIndex(0);
+
+    const flipInstance = bookRef.current?.pageFlip?.();
+    if (!flipInstance) {
+      isClosingRef.current = false;
+      return;
+    }
+
+    // Finish any in-progress page turn or corner fold so it cannot block closing
+    flipInstance.getRender?.()?.finishAnimation?.();
+    flipInstance.getFlipController?.()?.reset?.();
+
+    const actualPage = flipInstance.getCurrentPageIndex?.() ?? currentPageIndex;
+    if (actualPage > 0) {
+      // If deeper than the first inner spread, snap underlying spread to page 1 first so the cover closes cleanly
+      if (actualPage > 2 && typeof flipInstance.turnToPage === 'function') {
+        flipInstance.turnToPage(1);
+      }
+      restoreSoftPagesDensity(flipInstance);
+
+      if (typeof flipInstance.flipPrev === 'function') {
+        flipInstance.flipPrev('top');
+      } else if (typeof flipInstance.flip === 'function') {
+        flipInstance.flip(0);
+      } else if (typeof flipInstance.turnToPage === 'function') {
+        flipInstance.turnToPage(0);
+      }
+
+      // Guarantee the flipbook settles on page 0 and restores soft density after the closing animation
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        const inst = bookRef.current?.pageFlip?.();
+        inst?.getRender?.()?.finishAnimation?.();
+        if ((inst?.getCurrentPageIndex?.() ?? 0) !== 0) {
+          inst?.turnToPage?.(0);
+        }
+        restoreSoftPagesDensity(inst);
+        setCurrentPageIndex(0);
+        setIsReading(false);
+        isClosingRef.current = false;
+      }, 840);
+    } else {
+      flipInstance.turnToPage?.(0);
+      restoreSoftPagesDensity(flipInstance);
+      isClosingRef.current = false;
+    }
   }, [currentPageIndex]);
 
   const handlePrevPage = useCallback(() => {
     const flipInstance = bookRef.current?.pageFlip?.();
-    if (currentPageIndex <= 0) {
-      setIsReading(false);
+    const actualPage = flipInstance?.getCurrentPageIndex?.() ?? currentPageIndex;
+    if (actualPage <= 0) {
+      handleReturnHome();
+      return;
+    }
+    // If on the first inner spread (Page 2-3), going back closes the magazine cover and tilts back
+    if (actualPage <= 2) {
+      handleReturnHome();
       return;
     }
     if (flipInstance && typeof flipInstance.flipPrev === 'function') {
@@ -374,7 +558,7 @@ export default function MagazineFlipbook() {
       setCurrentPageIndex(nextIdx);
       if (nextIdx === 0) setIsReading(false);
     }
-  }, [currentPageIndex, activeTotalPages]);
+  }, [currentPageIndex, activeTotalPages, handleReturnHome]);
 
   const handleNextPage = useCallback(() => {
     const flipInstance = bookRef.current?.pageFlip?.();
@@ -384,6 +568,31 @@ export default function MagazineFlipbook() {
       setCurrentPageIndex((prev) => clampPageIndex(prev + 1, activeTotalPages));
     }
   }, [activeTotalPages]);
+
+  // Memoize the flipbook page elements on [totalPages] so HTMLFlipBook never triggers
+  // updateFromHtml (which would reset DOM nodes and cancel page flip animations) on state changes
+  const flipbookPages = useMemo(() => {
+    if (totalPages <= 0) return [];
+    return Array.from({ length: totalPages }, (_, pageIndex) => {
+      const pageNumber = pageIndex + 1;
+      const isCover = pageNumber === 1 || pageNumber === totalPages;
+
+      return (
+        <Page
+          key={pageNumber}
+          pageNumber={pageNumber}
+          totalPages={totalPages}
+          isCover={isCover}
+        >
+          <PdfPageSheet
+            pageNumber={pageNumber}
+            pageIndex={pageIndex}
+            totalPages={totalPages}
+          />
+        </Page>
+      );
+    });
+  }, [totalPages]);
 
   // Animated PDF Download Handler with 3-2-1 internal countdown & monochrome SVG feedback
   const handleDownloadPdf = useCallback(() => {
@@ -505,7 +714,7 @@ export default function MagazineFlipbook() {
 
       {/* Center Interactive Magazine Flipbook Stage (Rendered 100% from /public/magazine.pdf) */}
       <main
-        className="relative z-10 flex-1 w-full flex items-center justify-center px-4 sm:px-8 pt-4 pb-16 overflow-hidden"
+        className="relative z-10 flex-1 w-full flex flex-col items-center justify-center px-4 sm:px-8 pt-2 pb-16 overflow-hidden"
         style={{ perspective: '1250px' }}
       >
         <motion.div
@@ -513,35 +722,39 @@ export default function MagazineFlipbook() {
           data-tilt-state={!isReading ? 'tilted-3d' : 'flat-reading'}
           initial={{
             opacity: 0,
-            scale: 0.56,
+            scale: 0.54,
             rotateY: -34,
             rotateX: 18,
             rotateZ: -7,
-            y: 36,
+            x: -18,
+            y: -24,
           }}
           animate={{
             opacity: isIntroLoading ? 0 : 1,
-            // Compact & 3D-tilted in Unread State; smoothly untilts and expands in Reading State
+            // Shifted up & slightly left + 3D-tilted in Unread State to frame the staggered Synapse text below;
+            // smoothly centers, untilts, and expands in Reading State
             scale: isIntroLoading
-              ? 0.56
+              ? 0.54
               : !isReading
-              ? 0.72
+              ? 0.62
               : currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
               ? 0.84
               : 0.94,
             rotateY: isIntroLoading ? -34 : !isReading ? -18 : 0,
             rotateX: isIntroLoading ? 18 : !isReading ? 11 : 0,
-            rotateZ: isIntroLoading ? -7 : !isReading ? -3.5 : 0,
-            y: isIntroLoading ? 36 : !isReading ? -4 : 0,
+            rotateZ: isIntroLoading ? -7 : !isReading ? -4.5 : 0,
+            x: isIntroLoading ? -18 : !isReading ? -16 : 0,
+            y: isIntroLoading ? -24 : !isReading ? -68 : 0,
           }}
           whileHover={
             !isReading && !isIntroLoading
               ? {
-                  scale: 0.75,
+                  scale: 0.645,
                   rotateY: -12,
                   rotateX: 7,
-                  rotateZ: -2,
-                  y: -10,
+                  rotateZ: -2.8,
+                  x: -12,
+                  y: -74,
                 }
               : undefined
           }
@@ -550,7 +763,7 @@ export default function MagazineFlipbook() {
             ease: [0.22, 1, 0.36, 1],
           }}
           style={{ transformStyle: 'preserve-3d' }}
-          className="group/magazine relative w-full max-w-[330px] sm:max-w-[920px] h-full max-h-[470px] sm:max-h-[630px] flex items-center justify-center cursor-grab active:cursor-grabbing"
+          className="group/magazine relative w-full max-w-[320px] sm:max-w-[900px] h-full max-h-[430px] sm:max-h-[590px] flex items-center justify-center cursor-grab active:cursor-grabbing"
         >
           <div
             className={`w-full h-full flex items-center justify-center transition-transform duration-1000 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -564,78 +777,162 @@ export default function MagazineFlipbook() {
             {!isMounted || totalPages <= 0 ? (
               <div className="w-[310px] sm:w-[440px] h-[430px] sm:h-[600px] flex items-center justify-center" />
             ) : (
-              <HTMLFlipBook
-                key={`pdf-flipbook-${totalPages}`}
-                ref={bookRef}
-                width={424}
-                height={600}
-                size="stretch"
-                minWidth={260}
-                maxWidth={480}
-                minHeight={360}
-                maxHeight={640}
-                maxShadowOpacity={0.5}
-                showCover={true}
-                usePortrait={true}
-                flippingTime={800}
-                mobileScrollSupport={true}
-                drawShadow={true}
-                autoSize={true}
-                clickEventForward={true}
-                useMouseEvents={true}
-                swipeDistance={30}
-                showPageCorners={true}
-                disableFlipByClick={false}
-                startPage={0}
-                startZIndex={0}
-                style={{}}
-                className="magazine-flipbook mx-auto transition-transform duration-700 ease-out group-hover/magazine:scale-[1.015]"
-                onFlip={handleFlip}
-              >
-                {Array.from({ length: totalPages }, (_, pageIndex) => {
-                  const pageNumber = pageIndex + 1;
-                  const isCover = pageNumber === 1 || pageNumber === totalPages;
-                  const pdfRenderedSrc = pdfPageUrls[pageIndex];
-
-                  return (
-                    <Page
-                      key={pageNumber}
-                      pageNumber={pageNumber}
-                      totalPages={totalPages}
-                      isCover={isCover}
-                    >
-                      <div className="relative w-full h-full overflow-hidden bg-white">
-                        {pdfRenderedSrc ? (
-                          /* eslint-disable-next-line @next/next/no-img-element */
-                          <img
-                            src={pdfRenderedSrc}
-                            alt={`Magazine PDF Page ${pageNumber} of ${totalPages}`}
-                            decoding="async"
-                            data-pdf-page={pageNumber}
-                            className="object-fill object-center w-full h-full select-none pointer-events-none"
-                          />
-                        ) : (
-                          <div
-                            data-pdf-page-loading={pageNumber}
-                            className="w-full h-full flex items-center justify-center bg-[#FAF8F5]"
-                          >
-                            <div className="w-7 h-7 rounded-full border-2 border-stone-300 border-t-stone-800 animate-spin" />
-                          </div>
-                        )}
-
-                        {/* Subtle physical print sheen & vignette */}
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/10 via-transparent to-white/5"
-                        />
-                      </div>
-                    </Page>
-                  );
-                })}
-              </HTMLFlipBook>
+              <PdfPagesContext.Provider value={pdfPageUrls}>
+                <HTMLFlipBook
+                  key={`pdf-flipbook-${totalPages}`}
+                  ref={bookRef}
+                  width={424}
+                  height={600}
+                  size="stretch"
+                  minWidth={260}
+                  maxWidth={480}
+                  minHeight={360}
+                  maxHeight={640}
+                  maxShadowOpacity={0.5}
+                  showCover={true}
+                  usePortrait={true}
+                  flippingTime={800}
+                  mobileScrollSupport={true}
+                  drawShadow={true}
+                  autoSize={true}
+                  clickEventForward={true}
+                  useMouseEvents={true}
+                  swipeDistance={30}
+                  showPageCorners={true}
+                  disableFlipByClick={false}
+                  renderOnlyPageLengthChange={true}
+                  startPage={0}
+                  startZIndex={0}
+                  style={FLIPBOOK_EMPTY_STYLE}
+                  className="magazine-flipbook mx-auto transition-transform duration-700 ease-out group-hover/magazine:scale-[1.015]"
+                  onFlip={handleFlip}
+                >
+                  {flipbookPages}
+                </HTMLFlipBook>
+              </PdfPagesContext.Provider>
             )}
           </div>
         </motion.div>
+
+        {/* Staggered Diagonal "Synapse" Editorial Typography Block (Visible in Unread State) */}
+        <AnimatePresence>
+          {!isIntroLoading && !isReading && (
+            <motion.section
+              key="synapse-unread-editorial"
+              data-testid="synapse-editorial-block"
+              aria-label="Synapse Magazine Editorial Overview"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 16, transition: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
+              transition={{ duration: 0.75, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+              className={`pointer-events-none fixed bottom-[72px] sm:bottom-[82px] left-1/2 -translate-x-1/2 z-20 w-[90vw] max-w-[350px] sm:max-w-[540px] flex flex-col gap-1 sm:gap-1.5 ${
+                lightingMode === 'nocturne'
+                  ? 'text-stone-100 drop-shadow-[0_2px_12px_rgba(6,10,18,0.95)]'
+                  : 'text-stone-900 drop-shadow-[0_1px_10px_rgba(255,255,255,0.95)]'
+              }`}
+            >
+              {/* Line 1: Tucked under the elevated lower-right corner of the 3D-tilted magazine */}
+              <motion.div
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.55, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+                className="ml-auto w-[58%] sm:w-[54%] flex items-center gap-2 text-[10px] sm:text-[11px] font-sans tracking-[0.18em] uppercase"
+              >
+                <span
+                  className={
+                    lightingMode === 'nocturne' ? 'text-stone-300 font-medium' : 'text-stone-600 font-medium'
+                  }
+                >
+                  Dept. of ECE
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={lightingMode === 'nocturne' ? 'text-stone-500' : 'text-stone-400'}
+                >
+                  ·
+                </span>
+                <span className={lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'}>
+                  KGEC
+                </span>
+              </motion.div>
+
+              {/* Line 2: Stepping diagonally left underneath the tilted bottom edge */}
+              <motion.div
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.55, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="ml-auto w-[74%] sm:w-[70%] flex items-center gap-2.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-px w-5 sm:w-7 shrink-0 ${
+                    lightingMode === 'nocturne' ? 'bg-stone-600' : 'bg-stone-300'
+                  }`}
+                />
+                <p
+                  className={`text-[11px] sm:text-xs font-sans tracking-[0.12em] uppercase truncate ${
+                    lightingMode === 'nocturne' ? 'text-stone-300' : 'text-stone-600'
+                  }`}
+                >
+                  Annual Technical &amp; Literary Chronicle
+                </p>
+              </motion.div>
+
+              {/* Line 3: Primary Magazine Title "Synapse" stepping further left */}
+              <motion.div
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.6, delay: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="ml-auto w-[88%] sm:w-[86%] flex items-baseline gap-3 pt-0.5"
+              >
+                <h1
+                  className={`font-serif text-3xl sm:text-5xl font-semibold tracking-tight leading-none ${
+                    lightingMode === 'nocturne' ? 'text-white' : 'text-stone-950'
+                  }`}
+                >
+                  Synapse
+                </h1>
+                <span
+                  aria-hidden="true"
+                  className={`flex-1 h-px ${
+                    lightingMode === 'nocturne' ? 'bg-stone-700/80' : 'bg-stone-300/90'
+                  }`}
+                />
+                <span
+                  className={`text-[11px] sm:text-xs font-serif italic tracking-wide shrink-0 ${
+                    lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'
+                  }`}
+                >
+                  Edition 2026
+                </span>
+              </motion.div>
+
+              {/* Line 4: Stepping further left into the editorial deck */}
+              <motion.p
+                initial={{ opacity: 0, x: 14 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.6, delay: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                className={`ml-auto w-[95%] sm:w-[94%] text-xs sm:text-sm font-body italic leading-snug ${
+                  lightingMode === 'nocturne' ? 'text-stone-300' : 'text-stone-700'
+                }`}
+              >
+                Where silicon architecture meets human imagination — exploring circuits,
+              </motion.p>
+
+              {/* Line 5: Full-width base line above the bottom [ O | O ] control dock */}
+              <motion.p
+                initial={{ opacity: 0, x: 12 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.6, delay: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                className={`w-full text-[11px] sm:text-[13px] font-sans leading-snug ${
+                  lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-600'
+                }`}
+              >
+                signal intelligence, and creative voices from Kalyani Government Engineering College.
+              </motion.p>
+            </motion.section>
+          )}
+        </AnimatePresence>
       </main>
 
       {/* ===================================================================== */}

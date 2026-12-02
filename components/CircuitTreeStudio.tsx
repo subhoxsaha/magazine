@@ -500,24 +500,20 @@ export default function CircuitTreeStudio({
                 </svg>
               </div>
 
-              {/* "LOADING 100%" Readout Only Below Preloader Tree */}
+              {/* Binary 0-100 Readout (0000000 -> 1100100) Only Below Preloader Tree */}
               <div
-                className={`mt-2 sm:mt-2.5 px-3 py-0.5 flex items-baseline gap-2.5 sm:gap-3 tracking-[0.26em] uppercase tabular-nums ${
+                className={`mt-2 sm:mt-2.5 px-3 py-0.5 flex items-center justify-center tabular-nums ${
                   isDark ? 'text-stone-100' : 'text-stone-900'
                 }`}
               >
                 <span
-                  className="text-base sm:text-xl md:text-2xl font-serif font-medium tracking-[0.28em]"
-                  style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
-                >
-                  LOADING
-                </span>
-                <span
                   data-testid="preloader-percentage"
-                  className="text-base sm:text-xl md:text-2xl font-serif font-semibold tracking-[0.14em]"
-                  style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
+                  data-progress-decimal={loadProgress}
+                  className="text-base sm:text-xl md:text-2xl font-mono font-semibold tracking-[0.26em]"
                 >
-                  {loadProgress}%
+                  {Math.max(0, Math.min(100, Math.round(loadProgress)))
+                    .toString(2)
+                    .padStart(7, '0')}
                 </span>
               </div>
             </motion.div>
