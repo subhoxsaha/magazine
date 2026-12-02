@@ -1,26 +1,5 @@
 import type {Metadata} from 'next';
-import { Cormorant_Garamond, Source_Serif_4, Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
-
-const cormorant = Cormorant_Garamond({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  style: ['normal', 'italic'],
-  variable: '--font-cormorant',
-});
-
-const sourceSerif = Source_Serif_4({
-  subsets: ['latin'],
-  weight: ['400', '600'],
-  style: ['normal', 'italic'],
-  variable: '--font-source-serif',
-});
-
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-jakarta',
-});
 
 export const metadata: Metadata = {
   title: 'MONOLITH — Architectural & Curatorial Monograph',
@@ -39,7 +18,15 @@ export const metadata: Metadata = {
 
 export default function RootLayout({children}: {children: React.ReactNode}) {
   return (
-    <html lang="en" className={`${cormorant.variable} ${sourceSerif.variable} ${jakarta.variable}`}>
+    <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@400;600&display=swap"
+          rel="stylesheet"
+        />
+      </head>
       <body suppressHydrationWarning className="bg-[#121110] text-[#FBF9F5] antialiased selection:bg-[#9A3412] selection:text-white overflow-hidden">
         {children}
       </body>

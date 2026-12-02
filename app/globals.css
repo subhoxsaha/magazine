@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+:root {
+  --font-cormorant: 'Cormorant Garamond', Georgia, serif;
+  --font-source-serif: 'Source Serif 4', Georgia, serif;
+  --font-jakarta: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
 @keyframes dashPulse {
   0% {
     stroke-dashoffset: 260;
