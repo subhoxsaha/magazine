@@ -306,7 +306,7 @@ export default function CircuitTreeStudio({
   return (
     <>
       {/* ===================================================================== */}
-      {/* PERMANENT WEBSITE CIRCUIT BACKGROUND (Top-Right IC, Bottom Traces, Center Tree Watermark) */}
+      {/* BASE BACKGROUND LAYER (z-0): Solid Canvas, Microstrip Grid, Center Tree Watermark */}
       {/* ===================================================================== */}
       <div
         data-testid="circuit-website-bg"
@@ -326,6 +326,24 @@ export default function CircuitTreeStudio({
           } bg-[radial-gradient(#111318_1px,transparent_1px)] [background-size:24px_24px]`}
         />
 
+        {/* CENTER CIRCUIT TREE ARCHITECTURAL WATERMARK BEHIND TEXT & MAGAZINE (Compact on mobile) */}
+        <div
+          className={`absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[180px] sm:w-[320px] md:w-[410px] aspect-[464/640] transition-opacity duration-1000 ${
+            isIntroLoading ? 'opacity-0' : isDark ? 'opacity-[0.18]' : 'opacity-[0.13]'
+          }`}
+        >
+          <canvas ref={bgTreeCanvasRef} className="w-full h-full object-contain" />
+        </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* FIXED FOREGROUND CIRCUIT FRAME (z-10): Top-Right IC & Bottom Circuit Traces */}
+      {/* Stays fixed on scroll while the behind-layer text (z-[5]) scrolls underneath */}
+      {/* ===================================================================== */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none z-10 overflow-hidden"
+      >
         {/* 1. TOP-RIGHT IC MICROPROCESSOR CHIP & RADIATING 45° CIRCUIT TRACES (Hidden during preloader) */}
         <div
           className={`absolute -top-1 right-0 w-[210px] sm:w-[290px] md:w-[355px] aspect-[385/475] select-none transition-opacity duration-700 ${
@@ -373,16 +391,7 @@ export default function CircuitTreeStudio({
           </svg>
         </div>
 
-        {/* 2. CENTER CIRCUIT TREE ARCHITECTURAL WATERMARK BEHIND MAGAZINE (Compact on mobile) */}
-        <div
-          className={`absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[180px] sm:w-[320px] md:w-[410px] aspect-[464/640] transition-opacity duration-1000 ${
-            isIntroLoading ? 'opacity-0' : isDark ? 'opacity-[0.18]' : 'opacity-[0.13]'
-          }`}
-        >
-          <canvas ref={bgTreeCanvasRef} className="w-full h-full object-contain" />
-        </div>
-
-        {/* 3. BOTTOM FULL-WIDTH RISING VERTICAL PCB CIRCUIT TRACE FOREST */}
+        {/* 2. BOTTOM FULL-WIDTH RISING VERTICAL PCB CIRCUIT TRACE FOREST */}
         <div className="absolute bottom-0 inset-x-0 h-[115px] sm:h-[145px] md:h-[168px] flex items-end justify-center select-none overflow-hidden">
           <div className="w-full max-w-[1920px] h-full grid grid-cols-1 lg:grid-cols-2 items-end">
             <div className="relative w-full h-full flex items-end">

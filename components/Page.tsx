@@ -26,10 +26,10 @@ export const Page = React.forwardRef<HTMLDivElement, PageProps>(
         ref={ref}
         data-density={isCover ? 'hard' : 'soft'}
         data-page-number={pageNumber}
-        className={`relative w-full h-full select-none overflow-hidden box-border transition-shadow duration-700 ease-out shadow-[0_24px_55px_rgba(0,0,0,0.75)] group-hover/magazine:shadow-[0_28px_72px_rgba(0,0,0,0.85),0_0_54px_rgba(235,205,155,0.22),0_0_18px_rgba(212,175,55,0.16)] ${
+        className={`relative w-full h-full select-none overflow-hidden box-border transition-shadow duration-700 ease-out shadow-[0_4px_14px_rgba(0,0,0,0.08)] ${
           isCover
-            ? 'bg-[#1C1917] text-[#FBF9F5] border border-[#38322E] group-hover/magazine:border-amber-200/35'
-            : 'bg-[#FBF9F5] text-[#1C1917] border border-[#E5DEC9] group-hover/magazine:border-amber-100'
+            ? 'bg-[#1C1917] text-[#FBF9F5] border border-[#38322E]'
+            : 'bg-[#FBF9F5] text-[#1C1917] border border-[#E5DEC9]'
         } ${className}`}
       >
         {/* Subtle Paper Grain / Linen Texture & Spine Crease Shading */}

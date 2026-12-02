@@ -186,9 +186,13 @@ async function renderPdfPageToUrl(
 
 export default function MagazineFlipbook() {
   const bookRef = useRef<FlipBookHandle | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isClosingRef = useRef(false);
+  const prevScrollTopRef = useRef(0);
+  const isAutoScrollingToReadRef = useRef(false);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const autoScrollTimerRef = useRef<number | null>(null);
   const isMounted = useSyncExternalStore(
     emptySubscribe,
     getClientMountedSnapshot,
@@ -198,6 +202,21 @@ export default function MagazineFlipbook() {
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [isReading, setIsReading] = useState(false);
   const [lightingMode, setLightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('gallery');
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(false);
+  const [pointerTilt, setPointerTilt] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isHoveringStage, setIsHoveringStage] = useState(false);
+
+  // Track viewport breakpoint so scroll-driven magazine translation adapts cleanly between mobile & desktop
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateViewport = () => {
+      setIsDesktopViewport(window.innerWidth >= 768);
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
 
   // Sync theme with prefers-color-scheme changes while defaulting to crisp light gallery mode
   useEffect(() => {
@@ -225,7 +244,6 @@ export default function MagazineFlipbook() {
   const [circuitSheetReady, setCircuitSheetReady] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
   const [isIntroLoading, setIsIntroLoading] = useState(true);
-  const growStartTimeRef = useRef<number>(0);
 
   // Download button animated UI feedback state: 'idle' | 'downloading' | 'done'
   const [downloadState, setDownloadState] = useState<'idle' | 'downloading' | 'done'>('idle');
@@ -260,9 +278,6 @@ export default function MagazineFlipbook() {
   );
 
   const handleCircuitSheetReady = useCallback(() => {
-    if (growStartTimeRef.current === 0) {
-      growStartTimeRef.current = performance.now();
-    }
     setCircuitSheetReady(true);
   }, []);
 
@@ -339,15 +354,17 @@ export default function MagazineFlipbook() {
     };
   }, [markPageRendered]);
 
-  // Smoothly animate loadProgress (0% -> 100%) over a 3.0s observable tree-growth curve once the
-  // circuit tree sheet is ready, reaching 100% once the priority PDF pages have rendered.
+  // Strictly sequential 0 -> 1 -> 2 -> ... -> 100 preloader counter:
+  // Every single number from 0 (0000000) to 100 (1100100) is displayed one by one (+1 per tick)
+  // without ever skipping any integer, dynamically adjusting tick speed (fast or slow) based on
+  // PDF page rendering progress and easing at the start/finish.
   useEffect(() => {
-    if (totalPages <= 0) return;
+    if (!circuitSheetReady) return;
 
     const isAutostart =
       typeof window !== 'undefined' && window.location.search.includes('autostart=1');
 
-    if (isAutostart && preloadRenderedCount >= preloadTargetCount) {
+    if (isAutostart && totalPages > 0 && preloadRenderedCount >= preloadTargetCount) {
       const t = window.setTimeout(() => {
         setLoadProgress(100);
         setIsIntroLoading(false);
@@ -355,36 +372,58 @@ export default function MagazineFlipbook() {
       return () => window.clearTimeout(t);
     }
 
-    if (!circuitSheetReady) return;
-    if (growStartTimeRef.current === 0) {
-      growStartTimeRef.current = performance.now();
+    if (loadProgress >= 100) return;
+
+    const pdfReady = totalPages > 0 && preloadRenderedCount >= preloadTargetCount;
+    const rawTarget =
+      totalPages <= 0
+        ? 18
+        : pdfReady
+        ? 100
+        : Math.min(
+            96,
+            Math.max(22, calculatePreloadProgress(preloadRenderedCount, preloadTargetCount))
+          );
+
+    if (loadProgress >= rawTarget) return;
+
+    const remainingToTarget = rawTarget - loadProgress;
+
+    // Variable cadence (fast in middle or when catching up, slower at start/end or when waiting for PDF pages)
+    let tickDelayMs = 24;
+    if (!pdfReady) {
+      if (remainingToTarget <= 3) {
+        tickDelayMs = 85;
+      } else if (remainingToTarget <= 8) {
+        tickDelayMs = 52;
+      } else if (remainingToTarget <= 18) {
+        tickDelayMs = 34;
+      } else {
+        tickDelayMs = 22;
+      }
+    } else {
+      // PDF priority pages are ready: sweep sequentially through every remaining number 1-by-1
+      if (loadProgress < 12) {
+        tickDelayMs = 34;
+      } else if (loadProgress > 90) {
+        tickDelayMs = 36;
+      } else {
+        tickDelayMs = 20;
+      }
     }
 
-    const targetProgress = calculatePreloadProgress(preloadRenderedCount, preloadTargetCount);
-    let rafId = 0;
-    const growDurationMs = 3000;
+    const timer = window.setTimeout(() => {
+      setLoadProgress((prev) => (prev < rawTarget ? prev + 1 : prev));
+    }, tickDelayMs);
 
-    const step = (now: number) => {
-      const elapsed = Math.max(0, now - growStartTimeRef.current);
-      const t = Math.min(1, elapsed / growDurationMs);
-      const eased01 = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      const timeCap = Math.min(100, Math.round(eased01 * 100));
-
-      setLoadProgress((prev) => {
-        const pdfCap =
-          preloadRenderedCount >= preloadTargetCount
-            ? 100
-            : Math.min(96, Math.max(targetProgress, prev));
-        const nextVal = Math.min(pdfCap, timeCap);
-        return Math.max(prev, nextVal);
-      });
-
-      rafId = requestAnimationFrame(step);
-    };
-
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [totalPages, preloadRenderedCount, preloadTargetCount, circuitSheetReady]);
+    return () => window.clearTimeout(timer);
+  }, [
+    circuitSheetReady,
+    totalPages,
+    preloadRenderedCount,
+    preloadTargetCount,
+    loadProgress,
+  ]);
 
   // Hold briefly at 100% so the completed Circuit Tree is clearly visible, then reveal the unread magazine
   useEffect(() => {
@@ -406,6 +445,7 @@ export default function MagazineFlipbook() {
     return () => {
       if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      if (autoScrollTimerRef.current !== null) window.clearTimeout(autoScrollTimerRef.current);
     };
   }, []);
 
@@ -436,8 +476,8 @@ export default function MagazineFlipbook() {
     [activeTotalPages]
   );
 
-  // Enter Reading State from Unread State with smooth visible 3D untilt & page flip
-  const handleStartReading = useCallback(() => {
+  // Open the 1st page spread (Page 2 & Page 3 side by side) with smooth 3D untilt & cover flip animation
+  const openFirstSpread = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
@@ -448,6 +488,8 @@ export default function MagazineFlipbook() {
     }
 
     isClosingRef.current = false;
+    setIsHoveringStage(false);
+    setPointerTilt({ x: 0, y: 0 });
     setIsReading(true);
 
     const flipInstance = bookRef.current?.pageFlip?.();
@@ -474,12 +516,12 @@ export default function MagazineFlipbook() {
           }
           setCurrentPageIndex(1);
         }
-      }, 110);
+      }, 95);
     }
   }, [activeTotalPages]);
 
-  // Close Magazine & return to Front Cover in Unread State with smooth 3D tilt return
-  const handleReturnHome = useCallback(() => {
+  // Close Magazine & return to Front Cover in 3D Tilted Unread State
+  const closeToCover = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
@@ -538,6 +580,112 @@ export default function MagazineFlipbook() {
       isClosingRef.current = false;
     }
   }, [currentPageIndex]);
+
+  // Enter Reading State (via Read button or Cover click): shift downward of introduction text & open 1st page spread
+  const handleStartReading = useCallback(() => {
+    isAutoScrollingToReadRef.current = true;
+    if (autoScrollTimerRef.current !== null) {
+      window.clearTimeout(autoScrollTimerRef.current);
+    }
+    autoScrollTimerRef.current = window.setTimeout(() => {
+      autoScrollTimerRef.current = null;
+      isAutoScrollingToReadRef.current = false;
+    }, 850);
+
+    const scrollEl = scrollContainerRef.current;
+    if (scrollEl) {
+      scrollEl.scrollTo({ top: 510, behavior: 'smooth' });
+    }
+    setScrollProgress(1);
+    openFirstSpread();
+  }, [openFirstSpread]);
+
+  // Close Magazine (via Close button or Escape): return to top above introduction text, close cover & tilt back in 3D
+  const handleReturnHome = useCallback(() => {
+    isAutoScrollingToReadRef.current = false;
+    if (autoScrollTimerRef.current !== null) {
+      window.clearTimeout(autoScrollTimerRef.current);
+      autoScrollTimerRef.current = null;
+    }
+
+    const scrollEl = scrollContainerRef.current;
+    if (scrollEl) {
+      scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    prevScrollTopRef.current = 0;
+    setScrollProgress(0);
+    closeToCover();
+  }, [closeToCover]);
+
+  // Scroll-driven transition: scrolling down shifts magazine downward of introduction text & opens 1st page (two pages side-by-side)
+  const handleContainerScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      const top = e.currentTarget.scrollTop;
+      const prevTop = prevScrollTopRef.current;
+      prevScrollTopRef.current = top;
+
+      const progress = Math.max(0, Math.min(1, top / 470));
+      setScrollProgress(progress);
+
+      if (isIntroLoading || totalPages <= 0) return;
+
+      const isScrollingDown = top > prevTop + 1;
+      const isScrollingUp = top < prevTop - 1;
+
+      if (
+        isScrollingDown &&
+        progress >= 0.42 &&
+        !isReading &&
+        !isClosingRef.current
+      ) {
+        openFirstSpread();
+      } else if (
+        isScrollingUp &&
+        progress <= 0.14 &&
+        isReading &&
+        !isAutoScrollingToReadRef.current &&
+        !isClosingRef.current
+      ) {
+        closeToCover();
+      }
+    },
+    [isIntroLoading, totalPages, isReading, openFirstSpread, closeToCover]
+  );
+
+  // Interactive 3D pointer parallax on the magazine stage in Unread State
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isReading || isIntroLoading) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const normX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      const normY = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      setPointerTilt({
+        x: Math.max(-7.5, Math.min(7.5, -normY * 6.5)),
+        y: Math.max(-8.5, Math.min(8.5, normX * 7.5)),
+      });
+    },
+    [isReading, isIntroLoading]
+  );
+
+  const handleStagePointerEnter = useCallback(() => {
+    if (!isReading && !isIntroLoading) {
+      setIsHoveringStage(true);
+    }
+  }, [isReading, isIntroLoading]);
+
+  const handleStagePointerLeave = useCallback(() => {
+    setIsHoveringStage(false);
+    setPointerTilt({ x: 0, y: 0 });
+  }, []);
+
+  const handleUnreadStageClick = useCallback(() => {
+    if (!isReading && !isIntroLoading) {
+      setIsHoveringStage(false);
+      setPointerTilt({ x: 0, y: 0 });
+      handleStartReading();
+    }
+  }, [isReading, isIntroLoading, handleStartReading]);
 
   const handlePrevPage = useCallback(() => {
     const flipInstance = bookRef.current?.pageFlip?.();
@@ -673,8 +821,54 @@ export default function MagazineFlipbook() {
   const circumference = 2 * Math.PI * 15;
   const strokeDashoffset = circumference - (downloadProgress / 100) * circumference;
 
+  // Unified cubic-eased scroll & open trajectory:
+  // Balanced size & natural 3D tilt above the introduction text at top (scrollProgress = 0, !isReading);
+  // shifts downward below the introduction text, levels out 3D tilt to 0°, and opens the 1st page
+  // with two pages side by side on scroll down / open (isReading).
+  const rawOpenProgress = isReading ? 1 : Math.min(1, scrollProgress / 0.85);
+  const easedOpenProgress = 1 - Math.pow(1 - rawOpenProgress, 3);
+  const unreadInitialScale = isDesktopViewport ? 0.6 : 1.06;
+  const readingTargetScale =
+    currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
+      ? isDesktopViewport
+        ? 0.72
+        : 0.96
+      : isDesktopViewport
+      ? 0.78
+      : 0.92;
+  const unreadInitialX = isDesktopViewport ? -12 : -12;
+  const unreadInitialY = isDesktopViewport ? -76 : -96;
+  const readingTargetY = isDesktopViewport ? 56 : 38;
+  const unreadInitialRotateY = isDesktopViewport ? -18 : -20;
+  const unreadInitialRotateX = isDesktopViewport ? 11 : 13;
+  const unreadInitialRotateZ = isDesktopViewport ? -5 : -6.5;
+
+  const stageScale =
+    unreadInitialScale +
+    (readingTargetScale - unreadInitialScale) * easedOpenProgress +
+    (!isReading && isHoveringStage ? 0.022 : 0);
+  const stageX =
+    unreadInitialX * (1 - easedOpenProgress) +
+    (!isReading ? pointerTilt.y * 0.8 * (1 - easedOpenProgress) : 0);
+  const stageY =
+    unreadInitialY +
+    (readingTargetY - unreadInitialY) * easedOpenProgress -
+    (!isReading && isHoveringStage ? 5 : 0) -
+    (!isReading ? pointerTilt.x * 0.7 * (1 - easedOpenProgress) : 0);
+  const stageRotateY =
+    unreadInitialRotateY * (1 - easedOpenProgress) +
+    (!isReading ? pointerTilt.y * (1 - easedOpenProgress) : 0);
+  const stageRotateX =
+    unreadInitialRotateX * (1 - easedOpenProgress) +
+    (!isReading ? pointerTilt.x * (1 - easedOpenProgress) : 0);
+  const stageRotateZ =
+    unreadInitialRotateZ * (1 - easedOpenProgress) +
+    (!isReading ? pointerTilt.y * 0.16 * (1 - easedOpenProgress) : 0);
+
   return (
     <div
+      ref={scrollContainerRef}
+      onScroll={handleContainerScroll}
       data-state={
         isIntroLoading ? 'loading' : isReading ? `reading-page-${currentPageIndex + 1}` : 'unread'
       }
@@ -682,14 +876,28 @@ export default function MagazineFlipbook() {
       data-total-pages={totalPages}
       data-rendered-pages={renderedCount}
       data-pdf-source={HARDCODED_MAGAZINE_PDF_SRC}
-      className="relative w-screen h-screen overflow-hidden flex flex-col justify-center select-none"
+      data-scroll-progress={scrollProgress.toFixed(2)}
+      className={`relative w-screen h-screen overflow-x-hidden select-none ${
+        !isIntroLoading ? 'overflow-y-auto scroll-smooth' : 'overflow-hidden'
+      }`}
     >
-      {/* Circuit Tree Preloader (Observable Growing Tree + LOADING 100%) & Permanent Website Circuit Background */}
+      {/* Circuit Tree Preloader (Observable Growing Tree + Binary 0-100) & Permanent Website Circuit Background */}
       <CircuitTreeStudio
         loadProgress={loadProgress}
         isIntroLoading={isIntroLoading}
         lightingMode={lightingMode}
         onSheetReady={handleCircuitSheetReady}
+      />
+
+      {/* Smooth Bottom Gradient Mask (z-[8]: Above behind-layer text z-[5], below bottom circuit traces z-10) */}
+      <div
+        aria-hidden="true"
+        data-testid="bottom-text-gradient-mask"
+        className={`pointer-events-none fixed bottom-0 inset-x-0 h-[175px] sm:h-[195px] z-[8] transition-colors duration-700 ${
+          lightingMode === 'nocturne'
+            ? 'bg-gradient-to-t from-[#080B11] via-[#080B11]/90 to-transparent'
+            : 'bg-gradient-to-t from-[#FAF8F5] via-[#FAF8F5]/90 to-transparent'
+        }`}
       />
 
       {/* Top-Left Logo from /public (Black logo for light theme, Light logo for dark theme) */}
@@ -712,65 +920,68 @@ export default function MagazineFlipbook() {
         </button>
       </div>
 
-      {/* Center Interactive Magazine Flipbook Stage (Rendered 100% from /public/magazine.pdf) */}
+      {/* Fixed Viewport Interactive 3D Magazine Stage (z-20: Shifts downward of Intro Text & opens 2 pages side-by-side on scroll) */}
       <main
-        className="relative z-10 flex-1 w-full flex flex-col items-center justify-center px-4 sm:px-8 pt-2 pb-16 overflow-hidden"
-        style={{ perspective: '1250px' }}
+        className="fixed inset-0 z-20 w-full h-full flex flex-col items-center justify-center px-3 sm:px-8 pt-2 pb-16 pointer-events-none overflow-hidden"
+        style={{ perspective: '1400px' }}
       >
         <motion.div
           data-testid="magazine-3d-stage"
           data-tilt-state={!isReading ? 'tilted-3d' : 'flat-reading'}
+          data-spread-mode="two-pages-side-by-side"
+          onPointerMove={handleStagePointerMove}
+          onPointerEnter={handleStagePointerEnter}
+          onPointerLeave={handleStagePointerLeave}
+          onClick={handleUnreadStageClick}
           initial={{
             opacity: 0,
-            scale: 0.54,
-            rotateY: -34,
+            scale: 0.52,
+            rotateY: -32,
             rotateX: 18,
-            rotateZ: -7,
-            x: -18,
+            rotateZ: -8,
+            x: -16,
             y: -24,
           }}
           animate={{
             opacity: isIntroLoading ? 0 : 1,
-            // Shifted up & slightly left + 3D-tilted in Unread State to frame the staggered Synapse text below;
-            // smoothly centers, untilts, and expands in Reading State
-            scale: isIntroLoading
-              ? 0.54
-              : !isReading
-              ? 0.62
-              : currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
-              ? 0.84
-              : 0.94,
-            rotateY: isIntroLoading ? -34 : !isReading ? -18 : 0,
-            rotateX: isIntroLoading ? 18 : !isReading ? 11 : 0,
-            rotateZ: isIntroLoading ? -7 : !isReading ? -4.5 : 0,
-            x: isIntroLoading ? -18 : !isReading ? -16 : 0,
-            y: isIntroLoading ? -24 : !isReading ? -68 : 0,
+            scale: isIntroLoading ? 0.52 : stageScale,
+            rotateY: isIntroLoading ? -32 : stageRotateY,
+            rotateX: isIntroLoading ? 18 : stageRotateX,
+            rotateZ: isIntroLoading ? -8 : stageRotateZ,
+            x: isIntroLoading ? -16 : stageX,
+            y: isIntroLoading ? -24 : stageY,
           }}
-          whileHover={
-            !isReading && !isIntroLoading
-              ? {
-                  scale: 0.645,
-                  rotateY: -12,
-                  rotateX: 7,
-                  rotateZ: -2.8,
-                  x: -12,
-                  y: -74,
-                }
-              : undefined
-          }
           transition={{
-            duration: 1.05,
+            duration:
+              isHoveringStage && !isReading && scrollProgress < 0.05
+                ? 0.26
+                : !isReading && scrollProgress > 0.02
+                ? 0.36
+                : 0.88,
             ease: [0.22, 1, 0.36, 1],
           }}
-          style={{ transformStyle: 'preserve-3d' }}
-          className="group/magazine relative w-full max-w-[320px] sm:max-w-[900px] h-full max-h-[430px] sm:max-h-[590px] flex items-center justify-center cursor-grab active:cursor-grabbing"
+          style={{
+            transformStyle: 'preserve-3d',
+            filter: !isReading
+              ? lightingMode === 'nocturne'
+                ? 'drop-shadow(8px 14px 20px rgba(0,0,0,0.38))'
+                : 'drop-shadow(8px 14px 18px rgba(15,23,42,0.11))'
+              : lightingMode === 'nocturne'
+              ? 'drop-shadow(0px 10px 22px rgba(0,0,0,0.40))'
+              : 'drop-shadow(0px 10px 20px rgba(15,23,42,0.10))',
+          }}
+          className={`pointer-events-auto group/magazine relative w-full max-w-[94vw] sm:max-w-[900px] h-full max-h-[430px] sm:max-h-[590px] flex items-center justify-center ${
+            !isReading ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+          }`}
         >
           <div
-            className={`w-full h-full flex items-center justify-center transition-transform duration-1000 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`w-full h-full flex items-center justify-center transition-transform duration-800 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              !isReading ? 'pointer-events-none' : 'pointer-events-auto'
+            } ${
               currentPageIndex === 0
-                ? 'md:-translate-x-1/4'
+                ? '-translate-x-1/4'
                 : currentPageIndex === activeTotalPages - 1
-                ? 'md:translate-x-1/4'
+                ? 'translate-x-1/4'
                 : 'translate-x-0'
             }`}
           >
@@ -784,13 +995,13 @@ export default function MagazineFlipbook() {
                   width={424}
                   height={600}
                   size="stretch"
-                  minWidth={260}
+                  minWidth={130}
                   maxWidth={480}
-                  minHeight={360}
+                  minHeight={185}
                   maxHeight={640}
-                  maxShadowOpacity={0.5}
+                  maxShadowOpacity={0.22}
                   showCover={true}
-                  usePortrait={true}
+                  usePortrait={false}
                   flippingTime={800}
                   mobileScrollSupport={true}
                   drawShadow={true}
@@ -813,146 +1024,154 @@ export default function MagazineFlipbook() {
             )}
           </div>
         </motion.div>
-
-        {/* Staggered Diagonal "Synapse" Editorial Typography Block (Visible in Unread State) */}
-        <AnimatePresence>
-          {!isIntroLoading && !isReading && (
-            <motion.section
-              key="synapse-unread-editorial"
-              data-testid="synapse-editorial-block"
-              aria-label="Synapse Magazine Editorial Overview"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 16, transition: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } }}
-              transition={{ duration: 0.75, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-              className={`pointer-events-none fixed bottom-[72px] sm:bottom-[82px] left-1/2 -translate-x-1/2 z-20 w-[90vw] max-w-[350px] sm:max-w-[540px] flex flex-col gap-1 sm:gap-1.5 ${
-                lightingMode === 'nocturne'
-                  ? 'text-stone-100 drop-shadow-[0_2px_12px_rgba(6,10,18,0.95)]'
-                  : 'text-stone-900 drop-shadow-[0_1px_10px_rgba(255,255,255,0.95)]'
-              }`}
-            >
-              {/* Line 1: Tucked under the elevated lower-right corner of the 3D-tilted magazine */}
-              <motion.div
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.55, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-                className="ml-auto w-[58%] sm:w-[54%] flex items-center gap-2 text-[10px] sm:text-[11px] font-sans tracking-[0.18em] uppercase"
-              >
-                <span
-                  className={
-                    lightingMode === 'nocturne' ? 'text-stone-300 font-medium' : 'text-stone-600 font-medium'
-                  }
-                >
-                  Dept. of ECE
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={lightingMode === 'nocturne' ? 'text-stone-500' : 'text-stone-400'}
-                >
-                  ·
-                </span>
-                <span className={lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'}>
-                  KGEC
-                </span>
-              </motion.div>
-
-              {/* Line 2: Stepping diagonally left underneath the tilted bottom edge */}
-              <motion.div
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.55, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="ml-auto w-[74%] sm:w-[70%] flex items-center gap-2.5"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-px w-5 sm:w-7 shrink-0 ${
-                    lightingMode === 'nocturne' ? 'bg-stone-600' : 'bg-stone-300'
-                  }`}
-                />
-                <p
-                  className={`text-[11px] sm:text-xs font-sans tracking-[0.12em] uppercase truncate ${
-                    lightingMode === 'nocturne' ? 'text-stone-300' : 'text-stone-600'
-                  }`}
-                >
-                  Annual Technical &amp; Literary Chronicle
-                </p>
-              </motion.div>
-
-              {/* Line 3: Primary Magazine Title "Synapse" stepping further left */}
-              <motion.div
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.6, delay: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                className="ml-auto w-[88%] sm:w-[86%] flex items-baseline gap-3 pt-0.5"
-              >
-                <h1
-                  className={`font-serif text-3xl sm:text-5xl font-semibold tracking-tight leading-none ${
-                    lightingMode === 'nocturne' ? 'text-white' : 'text-stone-950'
-                  }`}
-                >
-                  Synapse
-                </h1>
-                <span
-                  aria-hidden="true"
-                  className={`flex-1 h-px ${
-                    lightingMode === 'nocturne' ? 'bg-stone-700/80' : 'bg-stone-300/90'
-                  }`}
-                />
-                <span
-                  className={`text-[11px] sm:text-xs font-serif italic tracking-wide shrink-0 ${
-                    lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'
-                  }`}
-                >
-                  Edition 2026
-                </span>
-              </motion.div>
-
-              {/* Line 4: Stepping further left into the editorial deck */}
-              <motion.p
-                initial={{ opacity: 0, x: 14 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.6, delay: 0.3, ease: [0.22, 1, 0.36, 1] }}
-                className={`ml-auto w-[95%] sm:w-[94%] text-xs sm:text-sm font-body italic leading-snug ${
-                  lightingMode === 'nocturne' ? 'text-stone-300' : 'text-stone-700'
-                }`}
-              >
-                Where silicon architecture meets human imagination — exploring circuits,
-              </motion.p>
-
-              {/* Line 5: Full-width base line above the bottom [ O | O ] control dock */}
-              <motion.p
-                initial={{ opacity: 0, x: 12 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.6, delay: 0.36, ease: [0.22, 1, 0.36, 1] }}
-                className={`w-full text-[11px] sm:text-[13px] font-sans leading-snug ${
-                  lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-600'
-                }`}
-              >
-                signal intelligence, and creative voices from Kalyani Government Engineering College.
-              </motion.p>
-            </motion.section>
-          )}
-        </AnimatePresence>
       </main>
 
+      {/* Behind-Layer (z-[5]) Scrollable Wikipedia-Style "Synapse" Intro Text, Downward Open Magazine Stage Slot & Footer */}
+      <AnimatePresence>
+        {!isIntroLoading && (
+          <motion.div
+            key="synapse-scrollable-article"
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10, transition: { duration: 0.28, ease: [0.22, 1, 0.36, 1] } }}
+            transition={{ duration: 0.6, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-[5] w-full pointer-events-none pt-[58vh] sm:pt-[56vh] pb-24 sm:pb-28 px-5 sm:px-8"
+          >
+            <div className="mx-auto w-full max-w-[330px] sm:max-w-[440px] text-left">
+              <article
+                data-testid="synapse-editorial-block"
+                aria-label="Synapse Magazine Overview"
+                className={`transition-opacity duration-500 ${
+                  lightingMode === 'nocturne' ? 'text-stone-100' : 'text-stone-900'
+                }`}
+              >
+                {/* Wikipedia-Style Serif Title + Bottom Hairline Rule */}
+                <div
+                  className={`flex items-baseline justify-between pb-1.5 mb-2.5 border-b ${
+                    lightingMode === 'nocturne' ? 'border-stone-800' : 'border-stone-300'
+                  }`}
+                >
+                  <h1
+                    className={`font-serif text-2xl sm:text-[28px] font-normal tracking-tight leading-none ${
+                      lightingMode === 'nocturne' ? 'text-white' : 'text-[#101418]'
+                    }`}
+                  >
+                    Synapse
+                  </h1>
+                  <span
+                    className={`text-[10px] sm:text-[11px] font-sans tracking-wider uppercase shrink-0 ${
+                      lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'
+                    }`}
+                  >
+                    ECE · KGEC
+                  </span>
+                </div>
+
+                {/* Encyclopedic Lead & Lorem Ipsum Information Paragraphs (Zero Hyperlinks, Zero Italics) */}
+                <p
+                  className={`text-[11.5px] sm:text-[12.5px] font-sans leading-[1.58] text-justify mb-2.5 ${
+                    lightingMode === 'nocturne' ? 'text-stone-300' : 'text-[#202122]'
+                  }`}
+                >
+                  <strong
+                    className={`font-semibold ${
+                      lightingMode === 'nocturne' ? 'text-white' : 'text-black'
+                    }`}
+                  >
+                    Synapse
+                  </strong>{' '}
+                  <span
+                    className={lightingMode === 'nocturne' ? 'text-stone-400' : 'text-stone-500'}
+                  >
+                    (/ˈsɪnæps/)
+                  </span>{' '}
+                  is the annual technical and literary periodical of the Department of Electronics
+                  and Communication Engineering at Kalyani Government Engineering College, curating
+                  student research in VLSI, signal processing, embedded systems, and creative
+                  writing.
+                </p>
+
+                <p
+                  className={`text-[11.5px] sm:text-[12.5px] font-sans leading-[1.58] text-justify ${
+                    lightingMode === 'nocturne' ? 'text-stone-300' : 'text-[#202122]'
+                  }`}
+                >
+                  Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor
+                  incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis
+                  nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+                  Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu
+                  fugiat nulla pariatur, excepteur sint occaecat cupidatat non proident.
+                </p>
+              </article>
+
+              {/* Downward Open Magazine Stage Spacer (Reserves space below introduction text for the opened two-page spread) */}
+              <div
+                data-testid="magazine-reading-stage-slot"
+                aria-hidden="true"
+                className="w-full h-[64vh] sm:h-[67vh]"
+              />
+
+              {/* Clean Compact Proper Footer UI positioned below the opened magazine stage */}
+              <footer
+                data-testid="synapse-footer"
+                className={`pt-2.5 pb-2 border-y text-[10px] sm:text-[11px] font-sans ${
+                  lightingMode === 'nocturne'
+                    ? 'border-stone-800 text-stone-400'
+                    : 'border-stone-300 text-stone-600'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`font-semibold tracking-wider uppercase ${
+                      lightingMode === 'nocturne' ? 'text-stone-200' : 'text-stone-900'
+                    }`}
+                  >
+                    Synapse · Dept. of ECE
+                  </span>
+                  <span className="tabular-nums">KGEC · Edition 2026</span>
+                </div>
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-[9.5px] sm:text-[10.5px] opacity-80">
+                  <span>Kalyani Government Engineering College</span>
+                  <span>Kalyani, WB</span>
+                </div>
+              </footer>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ===================================================================== */}
-      {/* FLOATING BOTTOM SVG-ONLY GLASSMORPHISM CONTROL DOCK                   */}
+      {/* FLOATING BOTTOM SVG-ONLY LIQUID GLASSMORPHISM CONTROL DOCK            */}
       {/* Unread State: 2 SVG buttons only (Read + Download with animated ring) */}
-      {/* Reading State: 4 SVG buttons only (Prev + Next + Home + Download)     */}
+      {/* Reading State: 4 SVG buttons only (Prev + Next + Close + Download)    */}
       {/* ===================================================================== */}
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: isIntroLoading ? 0 : 1, y: isIntroLoading ? 20 : 0 }}
         transition={{ duration: 0.65, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
-        className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center"
+        className="fixed bottom-3.5 sm:bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center"
         role="region"
         aria-label="Magazine controls"
       >
         <motion.div
           layout
           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-          className="flex items-center gap-2 sm:gap-2.5 px-2.5 py-1.5 bg-black/85 backdrop-blur-xl border border-white/15 rounded-full shadow-[0_14px_38px_rgba(0,0,0,0.42)]"
+          className={`relative overflow-hidden flex items-center gap-2 sm:gap-2.5 px-2.5 py-1.5 rounded-full backdrop-blur-2xl backdrop-saturate-150 transition-colors duration-500 ${
+            lightingMode === 'nocturne'
+              ? 'bg-slate-900/40 border border-white/20 ring-1 ring-white/10 shadow-[0_12px_32px_rgba(0,0,0,0.45),inset_0_1px_1px_rgba(255,255,255,0.28),inset_0_-1px_1px_rgba(0,0,0,0.35)]'
+              : 'bg-white/45 border border-white/80 ring-1 ring-stone-900/10 shadow-[0_10px_28px_rgba(15,23,42,0.12),inset_0_1px_1.5px_rgba(255,255,255,0.95),inset_0_-1px_1px_rgba(15,23,42,0.06)]'
+          }`}
         >
+          {/* Top Specular Glass Refraction Highlight */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 rounded-full ${
+              lightingMode === 'nocturne'
+                ? 'bg-gradient-to-b from-white/16 via-white/4 to-transparent'
+                : 'bg-gradient-to-b from-white/65 via-white/20 to-transparent'
+            }`}
+          />
+
           <AnimatePresence mode="popLayout" initial={false}>
             {!isReading ? (
               /* UNREAD STATE: ONLY READ BUTTON (SVG) & DOWNLOAD BUTTON (SVG) */
@@ -970,13 +1189,17 @@ export default function MagazineFlipbook() {
                 whileHover={{ scale: 1.08 }}
                 whileTap={{ scale: 0.92 }}
                 transition={{ type: 'spring', stiffness: 450, damping: 26 }}
-                className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-amber-400/20 border border-white/15 hover:border-amber-400/50 text-white transition-colors cursor-pointer group"
+                className={`relative z-10 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer group ${
+                  lightingMode === 'nocturne'
+                    ? 'bg-white/12 hover:bg-amber-400/22 border border-white/22 hover:border-amber-300/50 shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_1px_0.5px_rgba(255,255,255,0.3)] text-amber-300'
+                    : 'bg-white/60 hover:bg-white/90 border border-white/90 hover:border-amber-500/45 ring-1 ring-stone-900/8 shadow-[0_2px_8px_rgba(15,23,42,0.08),inset_0_1px_1px_rgba(255,255,255,0.95)] text-amber-600'
+                }`}
               >
                 {/* Custom Open Book / Read Magazine SVG Icon */}
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
-                  className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-amber-400 group-hover:text-amber-300 transition-transform duration-300 group-hover:scale-105"
+                  className="w-4 h-4 sm:w-[18px] sm:h-[18px] transition-transform duration-300 group-hover:scale-105"
                 >
                   <path
                     d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
@@ -988,7 +1211,7 @@ export default function MagazineFlipbook() {
                 </svg>
               </motion.button>
             ) : (
-              /* READING STATE: PREV (SVG), NEXT (SVG), HOME (SVG) */
+              /* READING STATE: PREV (SVG), NEXT (SVG), CLOSE (SVG) */
               <motion.div
                 key="reading-controls-group"
                 layout
@@ -996,7 +1219,7 @@ export default function MagazineFlipbook() {
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.85 }}
                 transition={{ type: 'spring', stiffness: 430, damping: 28 }}
-                className="flex items-center gap-2 sm:gap-2.5"
+                className="relative z-10 flex items-center gap-2 sm:gap-2.5"
               >
                 {/* PREV SVG BUTTON */}
                 <motion.button
@@ -1008,12 +1231,16 @@ export default function MagazineFlipbook() {
                   title="Previous Page"
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 disabled:opacity-35 disabled:pointer-events-none border border-white/15 text-white transition-colors cursor-pointer group"
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center backdrop-blur-md disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer group ${
+                    lightingMode === 'nocturne'
+                      ? 'bg-white/12 hover:bg-white/22 border border-white/22 shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_1px_0.5px_rgba(255,255,255,0.3)] text-amber-300'
+                      : 'bg-white/60 hover:bg-white/90 border border-white/90 ring-1 ring-stone-900/8 shadow-[0_2px_8px_rgba(15,23,42,0.08),inset_0_1px_1px_rgba(255,255,255,0.95)] text-amber-600'
+                  }`}
                 >
                   <svg
                     viewBox="0 0 24 24"
                     fill="none"
-                    className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-amber-400 transition-transform duration-200 group-hover:-translate-x-0.5"
+                    className="w-4 h-4 sm:w-[18px] sm:h-[18px] transition-transform duration-200 group-hover:-translate-x-0.5"
                   >
                     <path
                       d="M15 18l-6-6 6-6"
@@ -1035,12 +1262,16 @@ export default function MagazineFlipbook() {
                   title="Next Page"
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 disabled:opacity-35 disabled:pointer-events-none border border-white/15 text-white transition-colors cursor-pointer group"
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center backdrop-blur-md disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer group ${
+                    lightingMode === 'nocturne'
+                      ? 'bg-white/12 hover:bg-white/22 border border-white/22 shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_1px_0.5px_rgba(255,255,255,0.3)] text-amber-300'
+                      : 'bg-white/60 hover:bg-white/90 border border-white/90 ring-1 ring-stone-900/8 shadow-[0_2px_8px_rgba(15,23,42,0.08),inset_0_1px_1px_rgba(255,255,255,0.95)] text-amber-600'
+                  }`}
                 >
                   <svg
                     viewBox="0 0 24 24"
                     fill="none"
-                    className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-amber-400 transition-transform duration-200 group-hover:translate-x-0.5"
+                    className="w-4 h-4 sm:w-[18px] sm:h-[18px] transition-transform duration-200 group-hover:translate-x-0.5"
                   >
                     <path
                       d="M9 18l6-6-6-6"
@@ -1061,12 +1292,16 @@ export default function MagazineFlipbook() {
                   title="Close Magazine"
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
-                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-amber-400/20 border border-white/15 hover:border-amber-400/50 text-white transition-colors cursor-pointer group"
+                  className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer group ${
+                    lightingMode === 'nocturne'
+                      ? 'bg-white/12 hover:bg-amber-400/22 border border-white/22 hover:border-amber-300/50 shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_1px_0.5px_rgba(255,255,255,0.3)] text-stone-100 hover:text-amber-300'
+                      : 'bg-white/60 hover:bg-white/90 border border-white/90 hover:border-amber-500/45 ring-1 ring-stone-900/8 shadow-[0_2px_8px_rgba(15,23,42,0.08),inset_0_1px_1px_rgba(255,255,255,0.95)] text-stone-800 hover:text-amber-700'
+                  }`}
                 >
                   <svg
                     viewBox="0 0 24 24"
                     fill="none"
-                    className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100 group-hover:text-amber-300 transition-all duration-200 group-hover:rotate-90"
+                    className="w-4 h-4 sm:w-[17px] sm:h-[17px] transition-all duration-200 group-hover:rotate-90"
                   >
                     <path
                       d="M6 6l12 12M18 6L6 18"
@@ -1093,7 +1328,11 @@ export default function MagazineFlipbook() {
             title="Download Magazine PDF"
             whileHover={{ scale: 1.08 }}
             whileTap={{ scale: 0.92 }}
-            className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 border border-white/15 text-stone-100 transition-transform cursor-pointer"
+            className={`relative z-10 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer ${
+              lightingMode === 'nocturne'
+                ? 'bg-white/12 hover:bg-white/22 border border-white/22 shadow-[0_2px_8px_rgba(0,0,0,0.25),inset_0_1px_0.5px_rgba(255,255,255,0.3)] text-stone-100'
+                : 'bg-white/60 hover:bg-white/90 border border-white/90 ring-1 ring-stone-900/8 shadow-[0_2px_8px_rgba(15,23,42,0.08),inset_0_1px_1px_rgba(255,255,255,0.95)] text-stone-800'
+            }`}
           >
             {/* Monochrome SVG Circular Countdown Ring */}
             {downloadState !== 'idle' && (
@@ -1136,7 +1375,7 @@ export default function MagazineFlipbook() {
                   animate={{ scale: 1, opacity: 1, y: 0 }}
                   exit={{ scale: 0.6, opacity: 0, y: -2 }}
                   transition={{ type: 'spring', stiffness: 520, damping: 26 }}
-                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px]"
                 >
                   <text
                     x="12"
@@ -1160,7 +1399,7 @@ export default function MagazineFlipbook() {
                   animate={{ scale: 1, opacity: 1 }}
                   exit={{ scale: 0.55, opacity: 0 }}
                   transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px]"
                 >
                   <path
                     d="M5.5 12.8l4.2 4.2L18.5 7.5"
@@ -1180,7 +1419,7 @@ export default function MagazineFlipbook() {
                   animate={{ scale: 1, opacity: 1 }}
                   exit={{ scale: 0.8, opacity: 0 }}
                   transition={{ duration: 0.18 }}
-                  className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100"
+                  className="w-4 h-4 sm:w-[17px] sm:h-[17px]"
                 >
                   <path
                     d="M12 4v11m0 0l-3.75-3.75M12 15l3.75-3.75M4.5 17.25v1.25A1.5 1.5 0 006 20h12a1.5 1.5 0 001.5-1.5v-1.25"
