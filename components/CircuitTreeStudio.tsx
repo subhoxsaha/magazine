@@ -326,8 +326,12 @@ export default function CircuitTreeStudio({
           } bg-[radial-gradient(#111318_1px,transparent_1px)] [background-size:24px_24px]`}
         />
 
-        {/* 1. TOP-RIGHT IC MICROPROCESSOR CHIP & RADIATING 45° CIRCUIT TRACES */}
-        <div className="absolute -top-1 right-0 w-[210px] sm:w-[290px] md:w-[355px] aspect-[385/475] select-none">
+        {/* 1. TOP-RIGHT IC MICROPROCESSOR CHIP & RADIATING 45° CIRCUIT TRACES (Hidden during preloader) */}
+        <div
+          className={`absolute -top-1 right-0 w-[210px] sm:w-[290px] md:w-[355px] aspect-[385/475] select-none transition-opacity duration-700 ${
+            isIntroLoading ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
           <canvas
             ref={topRightCanvasRef}
             className="w-full h-full object-contain opacity-95"
@@ -496,64 +500,25 @@ export default function CircuitTreeStudio({
                 </svg>
               </div>
 
-              {/* "LOADING 100%" Readout & Circuit Trace Progress Bar */}
+              {/* "LOADING 100%" Readout Only Below Preloader Tree */}
               <div
-                className={`mt-1.5 sm:mt-2 px-4 sm:px-5 py-1 sm:py-1.5 rounded-full flex flex-col items-center gap-1 sm:gap-1.5 ${
-                  isDark ? 'bg-[#060A12]/85' : 'bg-white/90'
-                } backdrop-blur-sm`}
+                className={`mt-2 sm:mt-2.5 px-3 py-0.5 flex items-baseline gap-2.5 sm:gap-3 tracking-[0.26em] uppercase tabular-nums ${
+                  isDark ? 'text-stone-100' : 'text-stone-900'
+                }`}
               >
-                <div
-                  className={`flex items-baseline gap-2 sm:gap-3 tracking-[0.24em] uppercase font-mono tabular-nums ${
-                    isDark ? 'text-stone-100' : 'text-stone-900'
-                  }`}
+                <span
+                  className="text-base sm:text-xl md:text-2xl font-serif font-medium tracking-[0.28em]"
+                  style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
                 >
-                  <span
-                    className="text-sm sm:text-xl md:text-2xl font-serif font-semibold tracking-[0.3em]"
-                    style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
-                  >
-                    LOADING
-                  </span>
-                  <span
-                    data-testid="preloader-percentage"
-                    className="text-sm sm:text-xl md:text-2xl font-mono font-bold tracking-[0.14em]"
-                  >
-                    {loadProgress}%
-                  </span>
-                </div>
-
-                {/* PCB Microstrip Progress Line with Terminal Via Pads */}
-                <div className="flex items-center gap-1.5 w-36 sm:w-56">
-                  <span
-                    className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full border-2 shrink-0 ${
-                      isDark ? 'border-cyan-400 bg-slate-950' : 'border-stone-900 bg-white'
-                    }`}
-                  />
-                  <div
-                    className={`relative flex-1 h-[1.5px] sm:h-[2px] overflow-hidden ${
-                      isDark ? 'bg-white/15' : 'bg-stone-900/15'
-                    }`}
-                  >
-                    <motion.div
-                      className={`h-full ${
-                        isDark
-                          ? 'bg-gradient-to-r from-cyan-400 to-amber-400'
-                          : 'bg-stone-900'
-                      }`}
-                      style={{ width: `${loadProgress}%` }}
-                    />
-                  </div>
-                  <span
-                    className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full border-2 shrink-0 transition-colors ${
-                      loadProgress >= 100
-                        ? isDark
-                          ? 'border-amber-400 bg-amber-400'
-                          : 'border-stone-900 bg-stone-900'
-                        : isDark
-                        ? 'border-white/30 bg-transparent'
-                        : 'border-stone-900/35 bg-transparent'
-                    }`}
-                  />
-                </div>
+                  LOADING
+                </span>
+                <span
+                  data-testid="preloader-percentage"
+                  className="text-base sm:text-xl md:text-2xl font-serif font-semibold tracking-[0.14em]"
+                  style={{ fontFamily: 'var(--font-cormorant), Georgia, serif' }}
+                >
+                  {loadProgress}%
+                </span>
               </div>
             </motion.div>
           </motion.div>

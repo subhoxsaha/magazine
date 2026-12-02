@@ -9,6 +9,8 @@ import {
   HARDCODED_MAGAZINE_PDF_FILENAME,
   HARDCODED_MAGAZINE_PDF_SRC,
   HARDCODED_PDF_WORKER_SRC,
+  LOGO_DARK_THEME_SRC,
+  LOGO_LIGHT_THEME_SRC,
   calculatePreloadProgress,
   clampPageIndex,
   getPreloadTargetCount,
@@ -106,7 +108,22 @@ export default function MagazineFlipbook() {
 
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [isReading, setIsReading] = useState(false);
-  const [lightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('gallery');
+  const [lightingMode, setLightingMode] = useState<'warm' | 'gallery' | 'nocturne'>('gallery');
+
+  // Sync theme with prefers-color-scheme changes while defaulting to crisp light gallery mode
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      setLightingMode(e.matches ? 'nocturne' : 'gallery');
+    };
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setLightingMode((prev) => (prev === 'nocturne' ? 'gallery' : 'nocturne'));
+  }, []);
 
   // Dynamic PDF document state loaded exclusively from /public/magazine.pdf
   const pdfBlobRef = useRef<Blob | null>(null);
@@ -302,6 +319,8 @@ export default function MagazineFlipbook() {
         setCurrentPageIndex(nextIdx);
         if (nextIdx > 0) {
           setIsReading(true);
+        } else {
+          setIsReading(false);
         }
       }
     },
@@ -322,22 +341,24 @@ export default function MagazineFlipbook() {
     [activeTotalPages]
   );
 
-  // Enter Reading State from Unread State
+  // Enter Reading State from Unread State with smooth visible 3D untilt & page flip
   const handleStartReading = useCallback(() => {
     setIsReading(true);
     if (currentPageIndex === 0 && activeTotalPages > 1) {
-      jumpToPage(1);
+      window.setTimeout(() => {
+        jumpToPage(1);
+      }, 120);
     }
   }, [currentPageIndex, activeTotalPages, jumpToPage]);
 
-  // Return to Unread State & Front Cover ("Home" SVG button)
+  // Return to Unread State & Front Cover ("Home" SVG button) with smooth 3D tilt return
   const handleReturnHome = useCallback(() => {
+    setIsReading(false);
     const flipInstance = bookRef.current?.pageFlip?.();
     if (flipInstance && typeof flipInstance.flip === 'function' && currentPageIndex !== 0) {
       flipInstance.flip(0);
     }
     setCurrentPageIndex(0);
-    setIsReading(false);
   }, [currentPageIndex]);
 
   const handlePrevPage = useCallback(() => {
@@ -349,7 +370,9 @@ export default function MagazineFlipbook() {
     if (flipInstance && typeof flipInstance.flipPrev === 'function') {
       flipInstance.flipPrev();
     } else {
-      setCurrentPageIndex((prev) => clampPageIndex(prev - 1, activeTotalPages));
+      const nextIdx = clampPageIndex(currentPageIndex - 1, activeTotalPages);
+      setCurrentPageIndex(nextIdx);
+      if (nextIdx === 0) setIsReading(false);
     }
   }, [currentPageIndex, activeTotalPages]);
 
@@ -460,34 +483,77 @@ export default function MagazineFlipbook() {
         onSheetReady={handleCircuitSheetReady}
       />
 
+      {/* Top-Left Logo from /public (Black logo for light theme, Light logo for dark theme) */}
+      <div className="fixed top-4 left-4 sm:top-5 sm:left-6 z-30">
+        <button
+          type="button"
+          onClick={handleToggleTheme}
+          data-testid="top-left-logo"
+          data-theme-mode={lightingMode === 'nocturne' ? 'dark' : 'light'}
+          aria-label="KGEC Logo"
+          title="Switch light / dark theme"
+          className="group relative flex items-center justify-center rounded-xl p-1 transition-transform duration-300 hover:scale-105 active:scale-95 cursor-pointer"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={lightingMode === 'nocturne' ? LOGO_DARK_THEME_SRC : LOGO_LIGHT_THEME_SRC}
+            alt="KGEC Logo"
+            className="w-11 h-11 sm:w-14 sm:h-14 object-contain select-none pointer-events-none transition-opacity duration-300"
+          />
+        </button>
+      </div>
+
       {/* Center Interactive Magazine Flipbook Stage (Rendered 100% from /public/magazine.pdf) */}
       <main
         className="relative z-10 flex-1 w-full flex items-center justify-center px-4 sm:px-8 pt-4 pb-16 overflow-hidden"
-        style={{ perspective: '1600px' }}
+        style={{ perspective: '1250px' }}
       >
         <motion.div
-          initial={{ opacity: 0, scale: 0.65, rotateY: -22, rotateX: 8, rotateZ: -2, y: 24 }}
+          data-testid="magazine-3d-stage"
+          data-tilt-state={!isReading ? 'tilted-3d' : 'flat-reading'}
+          initial={{
+            opacity: 0,
+            scale: 0.56,
+            rotateY: -34,
+            rotateX: 18,
+            rotateZ: -7,
+            y: 36,
+          }}
           animate={{
             opacity: isIntroLoading ? 0 : 1,
-            // Compact in Unread State, smoothly expands when in Reading State
+            // Compact & 3D-tilted in Unread State; smoothly untilts and expands in Reading State
             scale: isIntroLoading
-              ? 0.65
+              ? 0.56
               : !isReading
               ? 0.72
               : currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
-              ? 0.82
+              ? 0.84
               : 0.94,
-            rotateY: isIntroLoading ? -22 : 0,
-            rotateX: isIntroLoading ? 8 : 0,
-            rotateZ: isIntroLoading ? -2 : 0,
-            y: isIntroLoading ? 24 : 0,
+            rotateY: isIntroLoading ? -34 : !isReading ? -18 : 0,
+            rotateX: isIntroLoading ? 18 : !isReading ? 11 : 0,
+            rotateZ: isIntroLoading ? -7 : !isReading ? -3.5 : 0,
+            y: isIntroLoading ? 36 : !isReading ? -4 : 0,
           }}
-          transition={{ duration: 0.85, ease: [0.16, 1, 0.3, 1] }}
+          whileHover={
+            !isReading && !isIntroLoading
+              ? {
+                  scale: 0.75,
+                  rotateY: -12,
+                  rotateX: 7,
+                  rotateZ: -2,
+                  y: -10,
+                }
+              : undefined
+          }
+          transition={{
+            duration: 1.05,
+            ease: [0.22, 1, 0.36, 1],
+          }}
           style={{ transformStyle: 'preserve-3d' }}
-          className="group/magazine w-full max-w-[330px] sm:max-w-[920px] h-full max-h-[470px] sm:max-h-[630px] flex items-center justify-center cursor-grab active:cursor-grabbing"
+          className="group/magazine relative w-full max-w-[330px] sm:max-w-[920px] h-full max-h-[470px] sm:max-h-[630px] flex items-center justify-center cursor-grab active:cursor-grabbing"
         >
           <div
-            className={`w-full h-full flex items-center justify-center transition-transform duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            className={`w-full h-full flex items-center justify-center transition-transform duration-1000 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               currentPageIndex === 0
                 ? 'md:-translate-x-1/4'
                 : currentPageIndex === activeTotalPages - 1
@@ -689,13 +755,13 @@ export default function MagazineFlipbook() {
                   </svg>
                 </motion.button>
 
-                {/* HOME SVG BUTTON */}
+                {/* CLOSE MAGAZINE SVG BUTTON */}
                 <motion.button
                   type="button"
-                  data-testid="btn-home"
+                  data-testid="btn-close"
                   onClick={handleReturnHome}
-                  aria-label="Home"
-                  title="Return to Unread Cover"
+                  aria-label="Close Magazine"
+                  title="Close Magazine"
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
                   className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-amber-400/20 border border-white/15 hover:border-amber-400/50 text-white transition-colors cursor-pointer group"
@@ -703,12 +769,12 @@ export default function MagazineFlipbook() {
                   <svg
                     viewBox="0 0 24 24"
                     fill="none"
-                    className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100 group-hover:text-amber-300 transition-colors"
+                    className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-stone-100 group-hover:text-amber-300 transition-all duration-200 group-hover:rotate-90"
                   >
                     <path
-                      d="M3 10.5L12 3l9 7.5v9a1.5 1.5 0 01-1.5 1.5h-4.5v-6h-6v6H4.5A1.5 1.5 0 013 19.5v-9z"
+                      d="M6 6l12 12M18 6L6 18"
                       stroke="currentColor"
-                      strokeWidth="1.85"
+                      strokeWidth="2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />

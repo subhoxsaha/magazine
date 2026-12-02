@@ -35,6 +35,14 @@ export const HARDCODED_MAGAZINE_PDF_FILENAME = 'magazine.pdf';
 export const HARDCODED_PDF_WORKER_SRC = '/pdf.worker.min.mjs';
 
 /**
+ * Top-left brand logo variants from /public:
+ * - Black logo (/kgec-logo-dark.svg) for Light theme
+ * - Light/white logo (/kgec-logo-light.svg) for Dark theme
+ */
+export const LOGO_LIGHT_THEME_SRC = '/kgec-logo-dark.svg';
+export const LOGO_DARK_THEME_SRC = '/kgec-logo-light.svg';
+
+/**
  * Computes the number of priority PDF pages to render during the initial preloader animation
  * before opening the magazine (all pages for short PDFs, or the first 16 pages for large 80+ page issues
  * while remaining pages continue rendering in the background).
