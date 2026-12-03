@@ -204,6 +204,8 @@ export default function MagazineFlipbook() {
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const autoScrollTimerRef = useRef<number | null>(null);
+  const coverResetTimerRef = useRef<number | null>(null);
+  const coverResetFinishTimerRef = useRef<number | null>(null);
   const isMounted = useSyncExternalStore(
     emptySubscribe,
     getClientMountedSnapshot,
@@ -219,6 +221,25 @@ export default function MagazineFlipbook() {
   const [viewportHeight, setViewportHeight] = useState(780);
   const [pointerTilt, setPointerTilt] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isHoveringStage, setIsHoveringStage] = useState(false);
+  const [coverDragRotate, setCoverDragRotate] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDraggingCover, setIsDraggingCover] = useState(false);
+  const [isResettingCoverRotation, setIsResettingCoverRotation] = useState(false);
+  const coverDragLatestRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const coverDragSessionRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+  }>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    baseX: 0,
+    baseY: 0,
+  });
 
   // Track viewport breakpoint & height so the two-screen scroll transition locks accurately
   useEffect(() => {
@@ -267,14 +288,7 @@ export default function MagazineFlipbook() {
         renderedPagesRef.current.add(pageIndex);
         const totalDone = renderedPagesRef.current.size;
         setRenderedCount(totalDone);
-
-        let priorityDone = 0;
-        for (let i = 0; i < preloadLimit; i++) {
-          if (renderedPagesRef.current.has(i)) {
-            priorityDone++;
-          }
-        }
-        setPreloadRenderedCount(priorityDone);
+        setPreloadRenderedCount(Math.min(preloadLimit, totalDone));
       }
     },
     []
@@ -317,9 +331,12 @@ export default function MagazineFlipbook() {
         const priorityCount = getPreloadTargetCount(numPages);
         setTotalPages(numPages);
 
-        // Build page queue: render priority pages (0 .. priorityCount - 1) first, then remaining pages
+        // Build page queue: render Front Cover (0) and Back Cover / Last Page (numPages - 1) first,
+        // followed by inner priority pages (1 .. priorityCount - 1), then remaining pages.
         const queue: number[] = [];
-        for (let i = 0; i < numPages; i++) {
+        if (numPages > 0) queue.push(0);
+        if (numPages > 1) queue.push(numPages - 1);
+        for (let i = 1; i < numPages - 1; i++) {
           queue.push(i);
         }
 
@@ -453,19 +470,56 @@ export default function MagazineFlipbook() {
     [viewportHeight, isDesktopViewport]
   );
 
-  // Cleanup any open/close timers on unmount
+  // Cleanup any open/close/reset timers on unmount
   useEffect(() => {
     return () => {
       if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       if (autoScrollTimerRef.current !== null) window.clearTimeout(autoScrollTimerRef.current);
+      if (coverResetTimerRef.current !== null) window.clearTimeout(coverResetTimerRef.current);
+      if (coverResetFinishTimerRef.current !== null) {
+        window.clearTimeout(coverResetFinishTimerRef.current);
+      }
     };
   }, []);
 
+  const clearCoverResetTimers = useCallback(() => {
+    if (coverResetTimerRef.current !== null) {
+      window.clearTimeout(coverResetTimerRef.current);
+      coverResetTimerRef.current = null;
+    }
+    if (coverResetFinishTimerRef.current !== null) {
+      window.clearTimeout(coverResetFinishTimerRef.current);
+      coverResetFinishTimerRef.current = null;
+    }
+    setIsResettingCoverRotation(false);
+  }, []);
+
+  const scheduleCoverResetToOriginal = useCallback(() => {
+    clearCoverResetTimers();
+    const { x, y } = coverDragLatestRef.current;
+    if (Math.abs(x) < 0.5 && Math.abs(y) < 0.5) return;
+
+    // Wait a few seconds after interaction ends, then slowly return to the original 3D orientation
+    coverResetTimerRef.current = window.setTimeout(() => {
+      coverResetTimerRef.current = null;
+      if (coverDragSessionRef.current.active) return;
+      coverDragLatestRef.current = { x: 0, y: 0 };
+      setIsResettingCoverRotation(true);
+      setCoverDragRotate({ x: 0, y: 0 });
+      setPointerTilt({ x: 0, y: 0 });
+
+      coverResetFinishTimerRef.current = window.setTimeout(() => {
+        coverResetFinishTimerRef.current = null;
+        setIsResettingCoverRotation(false);
+      }, 2050);
+    }, 2600);
+  }, [clearCoverResetTimers]);
+
   /**
    * Switches the live StPageFlip instance between:
-   * - One Page Only View (singlePagePortrait = true -> StPageFlip "portrait" orientation) when Read button is clicked
-   * - Two Pages Side-by-Side View (singlePagePortrait = false -> StPageFlip "landscape" orientation) on scroll
+   * - One Page Only View (singlePagePortrait = true -> StPageFlip "portrait" orientation, minWidth = 260 <= maxWidth = 424) when Read button is clicked
+   * - Two Pages Side-by-Side View (singlePagePortrait = false -> StPageFlip "landscape" orientation, minWidth = 130) on scroll
    */
   const applyFlipbookViewMode = useCallback((singlePagePortrait: boolean) => {
     const inst = bookRef.current?.pageFlip?.();
@@ -475,11 +529,27 @@ export default function MagazineFlipbook() {
     const settings = inst.getSettings?.();
     if (settings) {
       settings.usePortrait = singlePagePortrait;
-      settings.minWidth = singlePagePortrait ? 1200 : 130;
+      settings.minWidth = singlePagePortrait ? 260 : 130;
     }
     restoreSoftPagesDensity(inst, singlePagePortrait);
     inst.update?.();
   }, []);
+
+  // Effect to re-sync StPageFlip boundsRect whenever single-page vs two-page container width changes in the DOM
+  useEffect(() => {
+    if (!isMounted || totalPages <= 0) return;
+    applyFlipbookViewMode(isSinglePageReadMode);
+    const rafId = window.requestAnimationFrame(() => {
+      applyFlipbookViewMode(isSinglePageReadMode);
+    });
+    const timerId = window.setTimeout(() => {
+      applyFlipbookViewMode(isSinglePageReadMode);
+    }, 65);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [isMounted, totalPages, isSinglePageReadMode, isDesktopViewport, viewportHeight, applyFlipbookViewMode]);
 
   const handleFlip = useCallback(
     (e: FlipEvent) => {
@@ -508,7 +578,7 @@ export default function MagazineFlipbook() {
     [activeTotalPages]
   );
 
-  // Open the 1st page spread on scroll (TWO PAGES SIDE BY SIDE, no Prev/Next/Close dock buttons)
+  // Open the 2-page spread when locked in Screen 2 on scroll (TWO PAGES SIDE BY SIDE, no Prev/Next/Close dock buttons)
   const openScrollTwoPageSpread = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
@@ -524,6 +594,11 @@ export default function MagazineFlipbook() {
     setIsSinglePageReadMode(false);
     setIsHoveringStage(false);
     setPointerTilt({ x: 0, y: 0 });
+    clearCoverResetTimers();
+    coverDragLatestRef.current = { x: 0, y: 0 };
+    setCoverDragRotate({ x: 0, y: 0 });
+    setIsDraggingCover(false);
+    coverDragSessionRef.current.active = false;
     setIsReading(true);
 
     applyFlipbookViewMode(false);
@@ -549,9 +624,10 @@ export default function MagazineFlipbook() {
         }
       }, 95);
     }
-  }, [activeTotalPages, applyFlipbookViewMode]);
+  }, [activeTotalPages, applyFlipbookViewMode, clearCoverResetTimers]);
 
-  // Open One Page Only View when clicking the Read button in the bottom dock (WITH Prev/Next/Close/Download buttons)
+  // Open One Page Only View when clicking the Read button in the bottom dock:
+  // No scrolling, no editorial text overlay — just each single readable page centered on screen with Prev/Next/Close/Download buttons.
   const openSinglePageReadView = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
@@ -567,9 +643,12 @@ export default function MagazineFlipbook() {
     setIsSinglePageReadMode(true);
     setIsHoveringStage(false);
     setPointerTilt({ x: 0, y: 0 });
+    clearCoverResetTimers();
+    coverDragLatestRef.current = { x: 0, y: 0 };
+    setCoverDragRotate({ x: 0, y: 0 });
+    setIsDraggingCover(false);
+    coverDragSessionRef.current.active = false;
     setIsReading(true);
-
-    applyFlipbookViewMode(true);
 
     if (activeTotalPages > 1) {
       openTimerRef.current = window.setTimeout(() => {
@@ -590,9 +669,9 @@ export default function MagazineFlipbook() {
           }
           setCurrentPageIndex(1);
         }
-      }, 95);
+      }, 110);
     }
-  }, [activeTotalPages, applyFlipbookViewMode]);
+  }, [activeTotalPages, applyFlipbookViewMode, clearCoverResetTimers]);
 
   // Close Magazine & return to Front Cover in 3D Tilted Unread State
   const closeToCover = useCallback(() => {
@@ -610,6 +689,11 @@ export default function MagazineFlipbook() {
     setIsSinglePageReadMode(false);
     setIsReading(false);
     setCurrentPageIndex(0);
+    clearCoverResetTimers();
+    coverDragLatestRef.current = { x: 0, y: 0 };
+    setCoverDragRotate({ x: 0, y: 0 });
+    setIsDraggingCover(false);
+    coverDragSessionRef.current.active = false;
 
     const flipInstance = bookRef.current?.pageFlip?.();
     if (!flipInstance) {
@@ -654,26 +738,25 @@ export default function MagazineFlipbook() {
       restoreSoftPagesDensity(flipInstance);
       isClosingRef.current = false;
     }
-  }, [currentPageIndex, applyFlipbookViewMode]);
+  }, [currentPageIndex, applyFlipbookViewMode, clearCoverResetTimers]);
 
-  // Enter Single-Page Reading Mode (via Read button in bottom dock): one page only view appears with Prev/Next/Close/Download buttons
+  // Enter Single-Page Reading Mode (via Read button in bottom dock):
+  // Opens each page in clean single-page view mode WITHOUT scrolling, showing only the page and the bottom nav.
   const handleStartReading = useCallback(() => {
-    isAutoScrollingToReadRef.current = true;
+    isAutoScrollingToReadRef.current = false;
     if (autoScrollTimerRef.current !== null) {
       window.clearTimeout(autoScrollTimerRef.current);
-    }
-    autoScrollTimerRef.current = window.setTimeout(() => {
       autoScrollTimerRef.current = null;
-      isAutoScrollingToReadRef.current = false;
-    }, 850);
+    }
 
     const scrollEl = scrollContainerRef.current;
     if (scrollEl) {
-      scrollEl.scrollTo({ top: lockScrollDistance, behavior: 'smooth' });
+      scrollEl.scrollTo({ top: 0, behavior: 'auto' });
     }
-    setScrollProgress(1);
+    prevScrollTopRef.current = 0;
+    setScrollProgress(0);
     openSinglePageReadView();
-  }, [lockScrollDistance, openSinglePageReadView]);
+  }, [openSinglePageReadView]);
 
   // Close Magazine (via Close button or Escape): return to 1st screen above introduction text, close cover & tilt back in 3D
   const handleReturnHome = useCallback(() => {
@@ -692,11 +775,14 @@ export default function MagazineFlipbook() {
     closeToCover();
   }, [closeToCover]);
 
-  // Scroll-driven two-screen transition:
-  // On scroll only, the magazine moves downward below the paragraph, locks in position, and opens TWO PAGES SIDE BY SIDE
-  // (with direct page-click turning and no Prev/Next/Close dock buttons).
+  // Scroll-driven two-screen transition (active only when NOT in Single-Page Read button mode):
+  // - Screen 1 (progress <= 0.04): closed 3D magazine can be rotated (showing last PDF page on back cover), no scale up on touch.
+  // - Between Screen 1 and Screen 2 (0.04 < progress < 0.88): magazine translates smoothly with ZERO touch or interaction.
+  // - Screen 2 (progress >= 0.88): magazine locks below paragraph and opens TWO PAGES SIDE BY SIDE; pages can be altered only in Screen 2.
   const handleContainerScroll = useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {
+      if (isSinglePageReadModeRef.current) return;
+
       const top = e.currentTarget.scrollTop;
       const prevTop = prevScrollTopRef.current;
       prevScrollTopRef.current = top;
@@ -704,14 +790,27 @@ export default function MagazineFlipbook() {
       const progress = Math.max(0, Math.min(1, top / lockScrollDistance));
       setScrollProgress(progress);
 
+      // As soon as scrolling leaves Screen 1, reset any Screen 1 3D rotation or hover state
+      if (progress > 0.03) {
+        clearCoverResetTimers();
+        if (coverDragSessionRef.current.active) {
+          coverDragSessionRef.current.active = false;
+          setIsDraggingCover(false);
+        }
+        coverDragLatestRef.current = { x: 0, y: 0 };
+        setCoverDragRotate((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+        setPointerTilt((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+        setIsHoveringStage(false);
+      }
+
       if (isIntroLoading || totalPages <= 0) return;
 
-      const isScrollingDown = top > prevTop + 1;
-      const isScrollingUp = top < prevTop - 1;
+      const isScrollingDown = top > prevTop + 0.5;
+      const isScrollingUp = top < prevTop - 0.5;
 
       if (
         isScrollingDown &&
-        progress >= 0.55 &&
+        progress >= 0.88 &&
         !isReading &&
         !isSinglePageReadModeRef.current &&
         !isClosingRef.current
@@ -719,7 +818,7 @@ export default function MagazineFlipbook() {
         openScrollTwoPageSpread();
       } else if (
         isScrollingUp &&
-        progress <= 0.16 &&
+        progress <= 0.72 &&
         isReading &&
         !isAutoScrollingToReadRef.current &&
         !isClosingRef.current
@@ -727,13 +826,70 @@ export default function MagazineFlipbook() {
         closeToCover();
       }
     },
-    [lockScrollDistance, isIntroLoading, totalPages, isReading, openScrollTwoPageSpread, closeToCover]
+    [
+      lockScrollDistance,
+      isIntroLoading,
+      totalPages,
+      isReading,
+      openScrollTwoPageSpread,
+      closeToCover,
+      clearCoverResetTimers,
+    ]
   );
 
-  // Interactive 3D pointer parallax on the magazine stage in Unread State
+  // Strict interaction states across Screen 1, Transition, Screen 2, and Read Button Mode:
+  const isOnScreen1 =
+    !isIntroLoading && !isReading && !isSinglePageReadMode && scrollProgress <= 0.04;
+  const isInScrollTransition =
+    !isIntroLoading && !isSinglePageReadMode && scrollProgress > 0.04 && scrollProgress < 0.88;
+  const isScreen2Locked =
+    !isIntroLoading && !isSinglePageReadMode && scrollProgress >= 0.88;
+
+  // Screen 1 pointer/touch 3D rotation handlers (rotates closed magazine up to ±180° to reveal last PDF page on back cover, without scaling up;
+  // after releasing, waits a few seconds then slowly returns to the original 3D orientation)
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isOnScreen1) return;
+      clearCoverResetTimers();
+      coverDragSessionRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        baseX: coverDragRotate.x,
+        baseY: coverDragRotate.y,
+      };
+      setIsDraggingCover(true);
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors on synthetic events
+      }
+    },
+    [isOnScreen1, coverDragRotate.x, coverDragRotate.y, clearCoverResetTimers]
+  );
+
   const handleStagePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (isReading || isIntroLoading) return;
+      if (!isOnScreen1) return;
+
+      if (coverDragSessionRef.current.active) {
+        const dx = e.clientX - coverDragSessionRef.current.startX;
+        const dy = e.clientY - coverDragSessionRef.current.startY;
+        const nextY = Math.max(
+          -180,
+          Math.min(180, coverDragSessionRef.current.baseY + dx * 0.95)
+        );
+        const nextX = Math.max(
+          -22,
+          Math.min(22, coverDragSessionRef.current.baseX - dy * 0.35)
+        );
+        coverDragLatestRef.current = { x: nextX, y: nextY };
+        setCoverDragRotate({ x: nextX, y: nextY });
+        return;
+      }
+
+      if (e.pointerType === 'touch') return;
       const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const normX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
@@ -743,29 +899,52 @@ export default function MagazineFlipbook() {
         y: Math.max(-8.5, Math.min(8.5, normX * 7.5)),
       });
     },
-    [isReading, isIntroLoading]
+    [isOnScreen1]
+  );
+
+  const handleStagePointerUpOrCancel = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (coverDragSessionRef.current.active) {
+        coverDragSessionRef.current.active = false;
+        setIsDraggingCover(false);
+        try {
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore pointer capture errors
+        }
+        scheduleCoverResetToOriginal();
+      }
+    },
+    [scheduleCoverResetToOriginal]
   );
 
   const handleStagePointerEnter = useCallback(() => {
-    if (!isReading && !isIntroLoading) {
+    if (isOnScreen1) {
       setIsHoveringStage(true);
     }
-  }, [isReading, isIntroLoading]);
+  }, [isOnScreen1]);
 
   const handleStagePointerLeave = useCallback(() => {
     setIsHoveringStage(false);
     setPointerTilt({ x: 0, y: 0 });
-  }, []);
+    if (coverDragSessionRef.current.active) {
+      coverDragSessionRef.current.active = false;
+      setIsDraggingCover(false);
+      scheduleCoverResetToOriginal();
+    }
+  }, [scheduleCoverResetToOriginal]);
 
   const handlePrevPage = useCallback(() => {
     const flipInstance = bookRef.current?.pageFlip?.();
     const actualPage = flipInstance?.getCurrentPageIndex?.() ?? currentPageIndex;
     if (actualPage <= 0) {
-      handleReturnHome();
+      if (!isSinglePageReadModeRef.current) {
+        handleReturnHome();
+      }
       return;
     }
     // In 2-page spread mode, if on the first inner spread (Page 2-3), going back closes the cover;
-    // in 1-page-only Read button mode, flip back one single page at a time.
+    // in 1-page-only Read button mode, flip back one single page at a time all the way to Page 1.
     if (!isSinglePageReadModeRef.current && actualPage <= 2) {
       handleReturnHome();
       return;
@@ -788,17 +967,17 @@ export default function MagazineFlipbook() {
     }
   }, [activeTotalPages]);
 
-  // Memoize the flipbook page elements on [totalPages] so HTMLFlipBook never triggers
-  // updateFromHtml (which would reset DOM nodes and cancel page flip animations) on state changes
+  // Memoize the flipbook page elements on [totalPages, isSinglePageReadMode] so that in single-page
+  // Read button mode all pages use soft single-page portrait density, while 2-page scroll mode uses hard covers.
   const flipbookPages = useMemo(() => {
     if (totalPages <= 0) return [];
     return Array.from({ length: totalPages }, (_, pageIndex) => {
       const pageNumber = pageIndex + 1;
-      const isCover = pageNumber === 1 || pageNumber === totalPages;
+      const isCover = !isSinglePageReadMode && (pageNumber === 1 || pageNumber === totalPages);
 
       return (
         <Page
-          key={pageNumber}
+          key={`${isSinglePageReadMode ? 'single' : 'double'}-${pageNumber}`}
           pageNumber={pageNumber}
           totalPages={totalPages}
           isCover={isCover}
@@ -811,7 +990,7 @@ export default function MagazineFlipbook() {
         </Page>
       );
     });
-  }, [totalPages]);
+  }, [totalPages, isSinglePageReadMode]);
 
   // Animated PDF Download Handler with 3-2-1 internal countdown & monochrome SVG feedback
   const handleDownloadPdf = useCallback(() => {
@@ -893,68 +1072,75 @@ export default function MagazineFlipbook() {
   const strokeDashoffset = circumference - (downloadProgress / 100) * circumference;
 
   // Scroll-driven trajectory from Screen 1 (tilted 3D cover) to Screen 2 (flat open below paragraph):
-  const rawScrollMove = isReading || isSinglePageReadMode ? 1 : scrollProgress;
+  const rawScrollMove = isReading && !isSinglePageReadMode ? 1 : scrollProgress;
   const easedScrollMove = 1 - Math.pow(1 - rawScrollMove, 3);
-  const hoverTransitionBlend = !isReading && isHoveringStage ? (isDesktopViewport ? 0.62 : 0.35) : 0;
+  const hoverTransitionBlend =
+    isOnScreen1 && isHoveringStage && !isDraggingCover && isDesktopViewport ? 0.55 : 0;
   const activePoseBlend = Math.min(1, easedScrollMove + hoverTransitionBlend * (1 - easedScrollMove));
 
   // Screen 1 initial coordinates (centered in middle on PC, above paragraph on Mobile)
-  const screen1Scale = isDesktopViewport ? 0.64 : 1.06;
+  const screen1Scale = isDesktopViewport ? 0.64 : 1.04;
   const screen1X = isDesktopViewport ? 0 : -12;
   const screen1Y = isDesktopViewport ? -4 : -96;
   const screen1RotateY = isDesktopViewport ? -18 : -20;
   const screen1RotateX = isDesktopViewport ? 11 : 13;
   const screen1RotateZ = isDesktopViewport ? -5 : -6.5;
 
-  // Screen 2 locked coordinates (below the paragraph):
-  // - In Read Button Mode (isSinglePageReadMode === true): One Page Only View (StPageFlip "portrait" orientation)
-  // - In Scroll Mode (isSinglePageReadMode === false): Two Pages Side by Side View (StPageFlip "landscape" orientation)
-  const screen2TargetScale = isSinglePageReadMode
-    ? isDesktopViewport
-      ? 0.72
-      : 0.78
-    : currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
-    ? isDesktopViewport
-      ? 0.72
-      : 0.96
-    : isDesktopViewport
-    ? 0.78
-    : 0.92;
-  const screen2Y = isSinglePageReadMode
-    ? isDesktopViewport
-      ? 54
-      : 96
-    : isDesktopViewport
-    ? 58
-    : 104;
+  // Screen 2 locked coordinates (below the paragraph for Scroll 2-Page Spread Mode)
+  const screen2TargetScale =
+    currentPageIndex === 0 || currentPageIndex === activeTotalPages - 1
+      ? isDesktopViewport
+        ? 0.72
+        : 0.96
+      : isDesktopViewport
+      ? 0.78
+      : 0.92;
+  const screen2Y = isDesktopViewport ? 58 : 102;
 
-  const stageScale =
-    screen1Scale +
-    (screen2TargetScale - screen1Scale) * easedScrollMove +
-    (!isReading && isHoveringStage ? 0.032 : 0);
-  const stageX =
-    screen1X * (1 - activePoseBlend) +
-    (!isReading ? pointerTilt.y * 0.75 * (1 - easedScrollMove) : 0);
-  const stageY =
-    screen1Y +
-    (screen2Y - screen1Y) * easedScrollMove -
-    (!isReading && isHoveringStage ? 6 : 0) -
-    (!isReading ? pointerTilt.x * 0.65 * (1 - easedScrollMove) : 0);
-  const stageRotateY =
-    screen1RotateY * (1 - activePoseBlend) +
-    (!isReading ? pointerTilt.y * (1 - easedScrollMove) : 0);
-  const stageRotateX =
-    screen1RotateX * (1 - activePoseBlend) +
-    (!isReading ? pointerTilt.x * (1 - easedScrollMove) : 0);
-  const stageRotateZ =
-    screen1RotateZ * (1 - activePoseBlend) +
-    (!isReading ? pointerTilt.y * 0.15 * (1 - easedScrollMove) : 0);
+  // In Read Button Mode (isSinglePageReadMode === true):
+  // Simple centered single-page reader view without scrolling (like before), showing just each page and the bottom nav.
+  // In Screen 1: NO scale enlargement when touched/hovered ("not shape big when touched").
+  const stageScale = isSinglePageReadMode
+    ? 1
+    : screen1Scale + (screen2TargetScale - screen1Scale) * easedScrollMove;
+  const stageX = isSinglePageReadMode
+    ? 0
+    : screen1X * (1 - activePoseBlend) +
+      (isOnScreen1 ? pointerTilt.y * 0.65 * (1 - easedScrollMove) : 0);
+  const stageY = isSinglePageReadMode
+    ? isDesktopViewport
+      ? -12
+      : -16
+    : screen1Y +
+      (screen2Y - screen1Y) * easedScrollMove -
+      (isOnScreen1 ? pointerTilt.x * 0.55 * (1 - easedScrollMove) : 0);
+  const stageRotateY = isSinglePageReadMode
+    ? 0
+    : screen1RotateY * (1 - activePoseBlend) +
+      (isOnScreen1 ? (coverDragRotate.y + pointerTilt.y) * (1 - easedScrollMove) : 0);
+  const stageRotateX = isSinglePageReadMode
+    ? 0
+    : screen1RotateX * (1 - activePoseBlend) +
+      (isOnScreen1 ? (coverDragRotate.x + pointerTilt.x) * (1 - easedScrollMove) : 0);
+  const stageRotateZ = isSinglePageReadMode
+    ? 0
+    : screen1RotateZ * (1 - activePoseBlend) +
+      (isOnScreen1 ? pointerTilt.y * 0.15 * (1 - easedScrollMove) : 0);
+
+  // When rotated past ±90° on Screen 1, the back of the closed magazine faces the viewer and displays the LAST page of the PDF
+  const isShowingBackCover =
+    !isReading && !isSinglePageReadMode && currentPageIndex === 0 && Math.abs(stageRotateY) > 90;
+  const lastPdfPageUrl = totalPages > 0 ? pdfPageUrls[totalPages - 1] : undefined;
 
   // Heading horizontal translation:
   // - On Mobile: translates smoothly from 0px (above paragraph on 1st screen) to 56px (beside top-left logo on 2nd screen)
   // - On PC: aligned beside the top-left logo (72px) with the hairline border running underneath both logo and Synapse
   const headingLogoOffsetPx = isDesktopViewport ? 72 : Math.round(easedScrollMove * 56);
   const headingMinHeightPx = isDesktopViewport ? 56 : Math.round(28 + easedScrollMove * 16);
+
+  // Page alteration (clicking/dragging flipbook pages) is ONLY active in Single-Page Read Mode OR when locked in Screen 2
+  const canInteractWithFlipbookPages =
+    isSinglePageReadMode || (isScreen2Locked && isReading && !isInScrollTransition);
 
   return (
     <div
@@ -965,13 +1151,21 @@ export default function MagazineFlipbook() {
       }
       data-reading={isReading ? 'true' : 'false'}
       data-view-mode={isSinglePageReadMode ? 'one-page-only' : 'two-pages-side-by-side'}
-      data-screen-lock={scrollProgress >= 0.99 ? 'locked-screen-2' : 'screen-1'}
+      data-screen-lock={
+        isSinglePageReadMode
+          ? 'read-button-single-page'
+          : isScreen2Locked
+          ? 'locked-screen-2'
+          : isInScrollTransition
+          ? 'transitioning'
+          : 'screen-1'
+      }
       data-total-pages={totalPages}
       data-rendered-pages={renderedCount}
       data-pdf-source={HARDCODED_MAGAZINE_PDF_SRC}
       data-scroll-progress={scrollProgress.toFixed(2)}
       className={`relative w-screen h-screen overflow-x-hidden select-none ${
-        !isIntroLoading ? 'overflow-y-auto scroll-smooth' : 'overflow-hidden'
+        !isIntroLoading && !isSinglePageReadMode ? 'overflow-y-auto scroll-smooth' : 'overflow-hidden'
       }`}
     >
       {/* Circuit Tree Preloader (Observable Growing Tree + Binary 0-100) & Permanent Website Circuit Background */}
@@ -1014,8 +1208,10 @@ export default function MagazineFlipbook() {
       </div>
 
       {/* Fixed Viewport Interactive 3D Magazine Stage:
-          - On scroll only: moves below paragraph, locks, and opens two pages side by side (click on pages flips pages, no dock buttons).
-          - On Read button click: opens one page only view with Prev/Next/Close/Download dock buttons. */}
+          - Screen 1: Closed magazine can be rotated in 3D (showing last page of PDF on back cover when rotated > 90°), no scale increase on touch.
+          - Between Screen 1 & Screen 2 transition: ZERO touch or interaction on magazine (pointer-events-none).
+          - Screen 2: Locked below paragraph and opens two pages side by side; pages can be altered only in Screen 2.
+          - Read button click: Opens clean centered single-page readable view without scrolling, with Prev/Next/Close/Download dock buttons. */}
       <main
         className="fixed inset-0 z-20 w-full h-full flex flex-col items-center justify-center px-3 sm:px-8 pt-2 pb-16 pointer-events-none overflow-hidden"
         style={{ perspective: '1400px' }}
@@ -1024,7 +1220,12 @@ export default function MagazineFlipbook() {
           data-testid="magazine-3d-stage"
           data-tilt-state={isReading ? 'flat-reading' : 'tilted-3d'}
           data-spread-mode={isSinglePageReadMode ? 'one-page-only' : 'two-pages-side-by-side'}
+          data-back-cover-visible={isShowingBackCover ? 'true' : 'false'}
+          data-interaction-locked={isInScrollTransition ? 'true' : 'false'}
+          onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUpOrCancel}
+          onPointerCancel={handleStagePointerUpOrCancel}
           onPointerEnter={handleStagePointerEnter}
           onPointerLeave={handleStagePointerLeave}
           initial={{
@@ -1046,31 +1247,96 @@ export default function MagazineFlipbook() {
             y: isIntroLoading ? -24 : stageY,
           }}
           transition={{
-            duration:
-              isHoveringStage && !isReading && scrollProgress < 0.05
-                ? 0.34
-                : !isReading && scrollProgress > 0.01 && scrollProgress < 0.99
-                ? 0.24
-                : 0.72,
+            duration: isDraggingCover
+              ? 0.08
+              : isResettingCoverRotation
+              ? 1.85
+              : isHoveringStage && isOnScreen1
+              ? 0.34
+              : isInScrollTransition
+              ? 0.22
+              : 0.72,
             ease: [0.22, 1, 0.36, 1],
           }}
           style={{
             transformStyle: 'preserve-3d',
-            filter: !isReading
-              ? lightingMode === 'nocturne'
-                ? 'drop-shadow(8px 14px 20px rgba(0,0,0,0.38))'
-                : 'drop-shadow(8px 14px 18px rgba(15,23,42,0.11))'
-              : lightingMode === 'nocturne'
-              ? 'drop-shadow(0px 10px 22px rgba(0,0,0,0.40))'
-              : 'drop-shadow(0px 10px 20px rgba(15,23,42,0.10))',
+            touchAction: isOnScreen1 ? 'pan-y' : 'auto',
           }}
-          className={`pointer-events-auto group/magazine relative w-full max-w-[94vw] sm:max-w-[900px] h-full max-h-[430px] sm:max-h-[590px] flex items-center justify-center ${
-            !isReading ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+          className={`${
+            isInScrollTransition ? 'pointer-events-none' : 'pointer-events-auto'
+          } group/magazine relative w-full ${
+            isSinglePageReadMode
+              ? 'max-w-[310px] sm:max-w-[408px] h-full max-h-[438px] sm:max-h-[578px]'
+              : 'max-w-[94vw] sm:max-w-[900px] h-full max-h-[430px] sm:max-h-[590px]'
+          } flex items-center justify-center ${
+            isInScrollTransition
+              ? 'cursor-default'
+              : 'cursor-grab active:cursor-grabbing'
           }`}
         >
+          {/* 3D Back Cover Plane (Displays the LAST page of the PDF via GPU backfaceVisibility when rotated past ±90° on Screen 1) */}
+          {!isReading && !isSinglePageReadMode && currentPageIndex === 0 && (
+            <div
+              data-testid="magazine-back-cover-last-page"
+              aria-label={`Magazine Back Cover (Page ${activeTotalPages})`}
+              style={{
+                transform: 'rotateY(180deg) translateZ(2px)',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
+              }}
+              className="pointer-events-none absolute inset-0 flex items-center justify-center z-30"
+            >
+              <div className="relative w-[min(47vw,304px)] sm:w-[min(45vw,417px)] aspect-[424/600] rounded-[2px] overflow-hidden bg-white shadow-2xl border border-stone-300/60">
+                {lastPdfPageUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={lastPdfPageUrl}
+                    alt={`Magazine Last Page ${activeTotalPages}`}
+                    data-back-cover-pdf-page={activeTotalPages}
+                    className="w-full h-full object-fill object-center select-none pointer-events-none"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-[#FAF8F5]">
+                    <div className="w-6 h-6 rounded-full border-2 border-stone-300 border-t-stone-800 animate-spin" />
+                  </div>
+                )}
+                {/* Subtle physical back-cover spine edge & print sheen */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 right-0 w-2.5 bg-gradient-to-l from-black/22 via-black/8 to-transparent"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-black/10 via-transparent to-white/10"
+                />
+              </div>
+            </div>
+          )}
+
           <div
+            style={{
+              transform:
+                !isReading && !isSinglePageReadMode && currentPageIndex === 0
+                  ? 'translateZ(2px)'
+                  : undefined,
+              backfaceVisibility:
+                !isReading && !isSinglePageReadMode && currentPageIndex === 0
+                  ? 'hidden'
+                  : 'visible',
+              WebkitBackfaceVisibility:
+                !isReading && !isSinglePageReadMode && currentPageIndex === 0
+                  ? 'hidden'
+                  : 'visible',
+              filter: !isReading
+                ? lightingMode === 'nocturne'
+                  ? 'drop-shadow(8px 14px 20px rgba(0,0,0,0.38))'
+                  : 'drop-shadow(8px 14px 18px rgba(15,23,42,0.11))'
+                : lightingMode === 'nocturne'
+                ? 'drop-shadow(0px 10px 22px rgba(0,0,0,0.40))'
+                : 'drop-shadow(0px 10px 20px rgba(15,23,42,0.10))',
+            }}
             className={`w-full h-full flex items-center justify-center transition-transform duration-800 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              !isReading ? 'pointer-events-none' : 'pointer-events-auto'
+              canInteractWithFlipbookPages ? 'pointer-events-auto' : 'pointer-events-none'
             } ${
               isSinglePageReadMode
                 ? 'translate-x-0'
@@ -1086,18 +1352,18 @@ export default function MagazineFlipbook() {
             ) : (
               <PdfPagesContext.Provider value={pdfPageUrls}>
                 <HTMLFlipBook
-                  key={`pdf-flipbook-${totalPages}`}
+                  key={`pdf-flipbook-${totalPages}-${isSinglePageReadMode ? 'single' : 'double'}`}
                   ref={bookRef}
                   width={424}
                   height={600}
                   size="stretch"
-                  minWidth={130}
-                  maxWidth={480}
+                  minWidth={isSinglePageReadMode ? 260 : 130}
+                  maxWidth={isSinglePageReadMode ? 424 : 480}
                   minHeight={185}
                   maxHeight={640}
                   maxShadowOpacity={0.22}
-                  showCover={true}
-                  usePortrait={false}
+                  showCover={!isSinglePageReadMode}
+                  usePortrait={isSinglePageReadMode}
                   flippingTime={800}
                   mobileScrollSupport={true}
                   drawShadow={true}
@@ -1111,7 +1377,7 @@ export default function MagazineFlipbook() {
                   startPage={0}
                   startZIndex={0}
                   style={FLIPBOOK_EMPTY_STYLE}
-                  className="magazine-flipbook mx-auto transition-transform duration-700 ease-out group-hover/magazine:scale-[1.015]"
+                  className="magazine-flipbook mx-auto transition-transform duration-700 ease-out"
                   onFlip={handleFlip}
                 >
                   {flipbookPages}
@@ -1122,12 +1388,12 @@ export default function MagazineFlipbook() {
         </motion.div>
       </main>
 
-      {/* Behind-Layer (z-[5]) Two-Whole-Screen Scrollable Track:
+      {/* Behind-Layer (z-[5]) Two-Whole-Screen Scrollable Track (Hidden in Single-Page Read Button Mode so view mode has no scrolling):
           - Mobile Screen 1: Magazine above, Synapse heading + paragraphs below at 57vh.
           - Mobile Screen 2: Paragraph scrolls to top and locks; Synapse heading translates beside top-left logo; Magazine locks below paragraph.
           - PC View: Left-aligned Synapse beside top-left logo with hairline rule under both logo & Synapse and passage below at same width. */}
       <AnimatePresence>
-        {!isIntroLoading && (
+        {!isIntroLoading && !isSinglePageReadMode && (
           <motion.div
             key="synapse-scrollable-article"
             data-testid="two-screen-scroll-track"
