@@ -1,6 +1,6 @@
 {
-  "name": "MONOLITH — Architectural & Curatorial Monograph",
-  "description": "An interactive 3D studio and responsive digital magazine flipbook featuring architectural monographs, multi-column editorial spreads, and realistic paper physics.",
+  "name": "Synapse — Dept. of ECE, KGEC",
+  "description": "The annual technical and literary magazine of the Department of Electronics and Communication Engineering at Kalyani Government Engineering College.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

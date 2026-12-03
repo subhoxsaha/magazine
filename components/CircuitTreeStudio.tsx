@@ -218,24 +218,32 @@ export default function CircuitTreeStudio({
     targetProgressRef.current = Math.max(0, Math.min(1, loadProgress / 100));
   }, [loadProgress]);
 
-  // 1. Load /assets/aistudio/IMG-20261201-WA0009_65e37103.jpg once and build clean alpha buffers
+  // 1. Load circuit design sheet once and build clean alpha buffers (with error/timeout safeguard)
   useEffect(() => {
     let cancelled = false;
+    let settled = false;
     const img = new window.Image();
     img.decoding = 'async';
     img.src = CIRCUIT_DESIGN_SHEET_SRC;
 
-    const handleLoaded = () => {
-      if (cancelled) return;
-      sourceImgRef.current = img;
-      treeBufferRef.current = buildProcessedTreeBuffer(img, CIRCUIT_SHEET_CROPS.centerTree);
+    const finishReady = (loaded: boolean) => {
+      if (cancelled || settled) return;
+      settled = true;
+      if (loaded) {
+        sourceImgRef.current = img;
+        treeBufferRef.current = buildProcessedTreeBuffer(img, CIRCUIT_SHEET_CROPS.centerTree);
+      }
       setSheetReady(true);
       onSheetReady?.();
     };
 
-    img.onload = handleLoaded;
+    img.onload = () => finishReady(true);
+    img.onerror = () => finishReady(false);
+    const fallbackTimer = window.setTimeout(() => finishReady(false), 3500);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(fallbackTimer);
     };
   }, [onSheetReady]);
 
@@ -311,8 +319,10 @@ export default function CircuitTreeStudio({
         {/* Subtle Architectural Microstrip Grid Texture */}
         <div
           className={`absolute inset-0 ${
-            isDark ? 'opacity-[0.06]' : 'opacity-[0.035]'
-          } bg-[radial-gradient(#111318_1px,transparent_1px)] [background-size:24px_24px]`}
+            isDark
+              ? 'opacity-[0.045] bg-[radial-gradient(#94a3b8_1px,transparent_1px)]'
+              : 'opacity-[0.03] bg-[radial-gradient(#111318_1px,transparent_1px)]'
+          } [background-size:24px_24px]`}
         />
       </div>
 
@@ -327,7 +337,7 @@ export default function CircuitTreeStudio({
         }`}
       >
         {/* 1. TOP-RIGHT IC MICROPROCESSOR CHIP & RADIATING 45° CIRCUIT TRACES */}
-        <div className="absolute -top-1 right-0 w-[210px] sm:w-[290px] md:w-[355px] aspect-[385/475] select-none">
+        <div className="absolute -top-1 right-0 w-[135px] sm:w-[210px] lg:w-[295px] aspect-[385/475] select-none opacity-85">
           <canvas
             ref={topRightCanvasRef}
             className="w-full h-full object-contain opacity-95"
@@ -370,7 +380,7 @@ export default function CircuitTreeStudio({
         </div>
 
         {/* 2. BOTTOM FULL-WIDTH RISING VERTICAL PCB CIRCUIT TRACE FOREST */}
-        <div className="absolute bottom-0 inset-x-0 h-[115px] sm:h-[145px] md:h-[168px] flex items-end justify-center select-none overflow-hidden">
+        <div className="absolute bottom-0 inset-x-0 h-[76px] sm:h-[104px] lg:h-[132px] flex items-end justify-center select-none overflow-hidden">
           <div className="w-full max-w-[1920px] h-full grid grid-cols-1 lg:grid-cols-2 items-end">
             <div className="relative w-full h-full flex items-end">
               <canvas
@@ -459,7 +469,7 @@ export default function CircuitTreeStudio({
                 <span
                   data-testid="preloader-percentage"
                   data-progress-decimal={loadProgress}
-                  className="text-base sm:text-xl md:text-2xl font-mono font-semibold tracking-[0.26em]"
+                  className="text-base sm:text-xl md:text-2xl font-mono font-medium tabular-nums tracking-[0.26em]"
                 >
                   {Math.max(0, Math.min(100, Math.round(loadProgress)))
                     .toString(2)

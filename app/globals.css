@@ -4,6 +4,23 @@
   --font-cormorant: 'Cormorant Garamond', Georgia, serif;
   --font-source-serif: 'Source Serif 4', Georgia, serif;
   --font-jakarta: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-num: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-mono-num: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@theme inline {
+  --font-serif: var(--font-cormorant);
+  --font-sans: var(--font-jakarta);
+  --font-mono: var(--font-mono-num);
+}
+
+.font-num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+body {
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 @keyframes dashPulse {
@@ -21,5 +38,24 @@
   }
   100% {
     stroke-dashoffset: -240;
+  }
+}
+
+/* Keep scrollable magazine track clean without ugly system scrollbars */
+.magazine-scroll-track {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.magazine-scroll-track::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-\[dashPulse_4\.5s_linear_infinite\],
+  .animate-\[dashPulse_5\.2s_linear_infinite\],
+  .animate-\[dashPulse_6s_linear_infinite\],
+  .animate-\[dashPulse_4\.8s_linear_infinite\] {
+    animation: none !important;
   }
 }

@@ -16,7 +16,7 @@ import {
   computeTreePixelGrowthThreshold,
   getPageSide,
   getCameraTargetForPage,
-} from './magazine-logic';
+} from './magazine-logic.ts';
 
 test('clampPageIndex bounds page index between 0 and TOTAL_PAGES - 1', () => {
   assert.equal(clampPageIndex(-3, 6), 0);
